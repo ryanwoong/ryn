@@ -10,6 +10,7 @@ mod memory;
 mod modal;
 mod profile;
 mod projects;
+mod runtime;
 mod settings;
 mod sqlite;
 mod terminal;
@@ -576,6 +577,15 @@ impl App {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("mcp"))
+        && let Some(socket) = std::env::args_os().nth(2)
+    {
+        if let Err(e) = runtime::mcp::proxy(Path::new(&socket)) {
+            eprintln!("MCP connection failed ({e})");
+            std::process::exit(1)
+        }
+        return;
+    }
     glib::set_application_name("ryn");
     glib::set_prgname(Some("ryn"));
     if gtk::init().is_err() {
