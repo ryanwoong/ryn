@@ -35,6 +35,7 @@ pub fn agent(profile: Profile, size: i32) -> DrawingArea {
     icon(
         match profile {
             Profile::Claude => Claude,
+            Profile::Native => Mark,
             Profile::Codex => Codex,
             Profile::Shell | Profile::Custom => Shell,
         },

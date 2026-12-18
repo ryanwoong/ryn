@@ -15,6 +15,7 @@ mod terminal;
 mod theme;
 mod transitions;
 mod view;
+mod workspace;
 
 #[cfg(test)]
 mod tests;

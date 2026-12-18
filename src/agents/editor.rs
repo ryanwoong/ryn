@@ -360,6 +360,9 @@ impl App {
         save.connect_clicked(clone!(@weak app,@weak error,@weak name => move |_| {
             let kind = kind(&claude,&other);
             let mut agent = Agent::from(kind);
+            if let Some(i) = index {
+                agent.id = app.agents.borrow()[i].id.clone();
+            }
             if !name.text().trim().is_empty() { agent.name = name.text().trim().into(); }
             agent.directory = path_input(&directory.text());
             if agent.directory.as_ref().is_some_and(|p| !p.is_dir()) {
