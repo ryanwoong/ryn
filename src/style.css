@@ -35,6 +35,7 @@ window.ryn decoration {
   box-shadow: none;
   text-shadow: none;
   -gtk-icon-shadow: none;
+  outline-style: none;
   outline-color: @ryn_focus;
   outline-offset: -3px;
   transition:
@@ -42,6 +43,11 @@ window.ryn decoration {
     color 100ms ease,
     border-color 100ms ease,
     opacity 100ms ease;
+}
+
+.ryn.keyboard-navigation button:focus {
+  outline-style: solid;
+  outline-width: 2px;
 }
 
 .ryn button:hover {

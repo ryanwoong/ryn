@@ -18,6 +18,31 @@ pub fn styled<T: IsA<gtk::Widget>>(widget: T, class: &str) -> T {
     widget
 }
 
+pub fn app_window<T: IsA<gtk::Widget>>(window: T) -> T {
+    let window = styled(window, "ryn");
+    let press = gtk::GestureMultiPress::new(&window);
+    press.set_propagation_phase(gtk::PropagationPhase::Capture);
+    press.set_button(0);
+    press.connect_pressed(|gesture, _, _, _| {
+        if let Some(widget) = gesture.widget() {
+            widget.style_context().remove_class("keyboard-navigation");
+        }
+    });
+    window.connect_key_press_event(move |window, event| {
+        use gtk::gdk::keys::constants as key;
+        if !press.is_active()
+            && matches!(
+                event.keyval(),
+                key::Tab | key::ISO_Left_Tab | key::Up | key::Down | key::Left | key::Right
+            )
+        {
+            window.style_context().add_class("keyboard-navigation");
+        }
+        glib::Propagation::Proceed
+    });
+    window
+}
+
 pub fn label(text: &str, class: &str) -> Label {
     let label = styled(Label::new(Some(text)), class);
     label.set_xalign(0.);
@@ -150,7 +175,7 @@ impl View {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
 
-        let window = styled(gtk::Window::new(gtk::WindowType::Toplevel), "ryn");
+        let window = app_window(gtk::Window::new(gtk::WindowType::Toplevel));
         window.set_title("ryn");
         window
             .set_icon(gtk::gdk::pixbuf_get_from_surface(&surface(Mark, 64), 0, 0, 64, 64).as_ref());
