@@ -64,8 +64,15 @@ impl Settings {
         tabs.set_show_border(false);
         panel.pack_start(&tab_indicator(&tabs), true, true, 0);
         use Section::*;
-        let workspace =
-            SettingsPanel::new([Orchestrator, Projects, Instructions, Memory, Context, Usage]);
+        let workspace = SettingsPanel::new([
+            Orchestrator,
+            Projects,
+            Instructions,
+            Memory,
+            Skills,
+            Context,
+            Usage,
+        ]);
         tabs.append_page(&workspace.page, Some(&tab(Icon::Mark, "Workspace")));
         let agents = SettingsPanel::new([Profiles, Providers, Servers]);
         tabs.append_page(&agents.page, Some(&tab(Icon::Agents, "Agents")));

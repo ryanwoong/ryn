@@ -589,6 +589,7 @@ impl App {
         Turn {
             agent,
             workspace: w,
+            config: self.config.clone(),
             folder,
             main,
             instructions,

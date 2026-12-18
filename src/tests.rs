@@ -571,6 +571,18 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     assert!(click_label(page.upcast_ref(), "Tool permissions"));
     assert!(!permissions.reveals_child());
     settings_records(app);
+    let skill = app.config.join("skills/ryn-fixture");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "Delegate this request. $ARGUMENTS").unwrap();
+    assert!(click_label(page.upcast_ref(), "Skills"));
+    wait_for(|| has_label(page.upcast_ref(), "/ryn-fixture"));
+    assert!(fill(
+        page.upcast_ref(),
+        "Search skills and sources",
+        "ryn-fixture"
+    ));
+    assert!(click_label(page.upcast_ref(), "Refresh"));
+    wait_for(|| has_label(page.upcast_ref(), "/ryn-fixture"));
     for section in [
         "Projects",
         "Instructions",
@@ -608,6 +620,12 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
                         .as_str()
                         .unwrap()
                         .contains("coordinate work")
+                );
+                assert!(
+                    msgs[1]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Delegate this request. Check files")
                 );
                 let args = json!({"project":path,"message":"Test assignment"}).to_string();
                 let msg = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"first","function":{"name":"ryn_create_","arguments":""}}]}}]});
@@ -677,7 +695,16 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
         }
         glib::ControlFlow::Continue
     });
-    app.ask(&parent, "Delegate this".into()).unwrap();
+    buffer.set_text("/ryn-fixt");
+    wait_for(|| {
+        list.is_mapped()
+            && list
+                .selected_row()
+                .is_some_and(|row| has_label(row.upcast_ref(), "/ryn-fixture"))
+    });
+    list.emit_by_name::<()>("row-activated", &[&list.selected_row().unwrap()]);
+    buffer.insert_at_cursor("Check files");
+    assert!(click_label(&composer, "Send"));
     wait_for(|| app.chats.borrow().values().all(|c| !c.busy()));
     let db = history::History::open(&app.data).unwrap();
     assert_eq!(db.read(MAIN).unwrap().last().unwrap().text, "Assigned");

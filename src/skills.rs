@@ -1,16 +1,61 @@
+mod portable;
 use crate::{
     profile::{Agent, Profile},
     runtime,
-    workspace::Result,
+    workspace::{Result, Workspace},
 };
-use std::path::Path;
+pub use portable::roots;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Local,
+    Claude {
+        builtin: bool,
+    },
+    Codex,
+    Portable {
+        body: std::sync::Arc<str>,
+        issue: Option<String>,
+    },
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Skill {
+    pub kind: Kind,
     pub name: String,
     pub source: String,
     pub description: String,
     pub id: String,
+}
+
+impl Skill {
+    pub fn issue(&self) -> Option<&str> {
+        match &self.kind {
+            Kind::Portable { issue, .. } => issue.as_deref(),
+            _ => None,
+        }
+    }
+    pub fn available(&self, w: &Workspace) -> bool {
+        self.issue().is_none() && !w.hidden_skills.contains(&self.id)
+    }
+    fn expand(&self, message: &str) -> Option<String> {
+        let Kind::Portable { body, .. } = &self.kind else {
+            return None;
+        };
+        let args = message
+            .split_once(char::is_whitespace)
+            .map_or("", |(_, args)| args.trim_start());
+        let prompt = if body.contains("$ARGUMENTS") {
+            body.replace("$ARGUMENTS", args)
+        } else {
+            format!("{body}\n\n{args}")
+        };
+        Some(format!(
+            "Apply the following user-selected skill ({}). Existing instructions and permissions still apply.\n\n{prompt}",
+            self.name
+        ))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -66,7 +111,13 @@ impl Request {
     }
 }
 
-pub async fn list(agent: &Agent, folder: &Path, main: bool) -> Result<Vec<Skill>> {
+pub async fn catalog(
+    agent: &Agent,
+    folder: &Path,
+    main: bool,
+    config: &Path,
+    w: &Workspace,
+) -> Result<Vec<Skill>> {
     if main {
         std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     }
@@ -79,9 +130,60 @@ pub async fn list(agent: &Agent, folder: &Path, main: bool) -> Result<Vec<Skill>
         .map_err(|_| "Command discovery timed out.")??,
         _ => vec![],
     };
+    skills.extend(portable::collect(
+        agent.kind,
+        config,
+        (!main).then_some(folder),
+        w,
+    ));
     skills.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
     skills.dedup_by(|a, b| a.id == b.id && a.name == b.name);
     Ok(skills)
+}
+
+pub fn load(
+    agent: Agent,
+    folder: PathBuf,
+    main: bool,
+    config: PathBuf,
+    all: bool,
+) -> async_channel::Receiver<Result<Vec<Skill>>> {
+    let (tx, rx) = async_channel::bounded(1);
+    std::thread::spawn(move || {
+        let result = runtime::run(async {
+            let w = Workspace::load(&config)?;
+            let mut skills = catalog(&agent, &folder, main, &config, &w).await?;
+            if !all {
+                skills.retain(|s| s.available(&w));
+            }
+            Ok(skills)
+        });
+        let _ = tx.send_blocking(result);
+    });
+    rx
+}
+
+impl runtime::Turn {
+    pub async fn resolve_command(&mut self) -> Result<Option<Skill>> {
+        let Some(request) = self.command.take() else {
+            return Ok(None);
+        };
+        let mut items = catalog(
+            &self.agent,
+            &self.folder,
+            self.main,
+            &self.config,
+            &self.workspace,
+        )
+        .await?;
+        items.retain(|s| s.available(&self.workspace));
+        let skill = request.resolve(items)?;
+        if let Some(expanded) = skill.expand(&self.message) {
+            self.message = expanded;
+            return Ok(None);
+        }
+        Ok(Some(skill))
+    }
 }
 
 #[cfg(test)]
@@ -100,6 +202,7 @@ mod tests {
             "plugin:review"
         );
         let one = Skill {
+            kind: Kind::Codex,
             name: "review".into(),
             source: "user".into(),
             id: "one".into(),

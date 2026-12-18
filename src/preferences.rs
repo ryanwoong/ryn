@@ -1,5 +1,6 @@
 mod bridge;
 mod records;
+mod skills;
 pub use bridge::BridgePanel;
 
 use crate::{
@@ -411,6 +412,7 @@ pub enum Section {
     Projects,
     Instructions,
     Memory,
+    Skills,
     Context,
     Profiles,
     Providers,
@@ -425,6 +427,7 @@ impl Section {
             Orchestrator => ("Orchestrator", Icon::Agents),
             Projects => ("Projects", Icon::Folder),
             Instructions => ("Instructions", Icon::Edit),
+            Skills => ("Skills", Icon::Shell),
             Memory => ("Memory", Icon::History),
             Context => ("Context", Icon::Settings),
             Profiles => ("Agent profiles", Icon::Agents),
@@ -589,6 +592,7 @@ impl App {
                 Providers | Servers | Memory => self.records(&header, &form, section, &w, target),
                 Projects => self.project_form(&header, &form, w, target),
                 Instructions => self.instructions_form(&header, &form, w),
+                Skills => self.skills_form(&header, &form),
                 Context => self.context_form(&header, &form, w),
                 Usage => self.usage_form(&form)?,
             };

@@ -192,7 +192,8 @@ async fn parse(mut r: reqwest::Response, events: &Events) -> Result<Response> {
     Ok(out)
 }
 
-pub async fn complete(turn: Turn) -> Result<Output> {
+pub async fn complete(mut turn: Turn) -> Result<Output> {
+    turn.resolve_command().await?;
     let opts = &turn.agent.options;
     let provider = turn
         .workspace

@@ -103,6 +103,13 @@ fn metadata(v: &Value, kind: Profile) -> Option<Skill> {
         return None;
     }
     Some(Skill {
+        kind: if kind == Profile::Codex {
+            skills::Kind::Codex
+        } else {
+            skills::Kind::Claude {
+                builtin: v["builtin"] == true,
+            }
+        },
         name: name.into(),
         source,
         description,
@@ -144,12 +151,8 @@ pub async fn discover(agent: &Agent, folder: &std::path::Path, main: bool) -> Re
         .collect())
 }
 
-pub async fn complete(turn: Turn) -> Result<Output> {
-    let selected = if let Some(request) = &turn.command {
-        Some(request.resolve(skills::list(&turn.agent, &turn.folder, turn.main).await?)?)
-    } else {
-        None
-    };
+pub async fn complete(mut turn: Turn) -> Result<Output> {
+    let selected = turn.resolve_command().await?;
     let cmd = command(&turn.agent, &turn.folder)?;
     let bridge = Bridge::start(turn.tools.clone(), turn.events.clone()).await?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -364,6 +367,7 @@ mod tests {
             main: true,
             events: Events(tx),
             folder: temp.path().into(),
+            config: temp.path().into(),
             workspace: Default::default(),
             instructions: "fixture instructions".into(),
             message: message.into(),

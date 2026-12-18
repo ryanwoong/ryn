@@ -14,6 +14,7 @@ pub struct Turn {
     pub agent: Agent,
     pub workspace: Workspace,
     pub folder: PathBuf,
+    pub config: PathBuf,
     pub main: bool,
     pub instructions: String,
     pub history: Vec<Value>,

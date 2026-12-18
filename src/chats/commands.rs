@@ -1,7 +1,6 @@
 use super::*;
 use crate::{
     preferences::Section,
-    runtime,
     skills::{self, Request, Skill},
 };
 use gtk::gdk::keys::constants as key;
@@ -12,6 +11,11 @@ const LOCAL: &[(&str, &str, Section)] = &[
         "ryn:context",
         "Context limits and tool rounds",
         Section::Context,
+    ),
+    (
+        "ryn:skills",
+        "Manage skill sources and visibility",
+        Section::Skills,
     ),
     ("ryn:memory", "Browse saved memories", Section::Memory),
     (
@@ -112,10 +116,7 @@ impl Picker {
                 .unwrap_or_else(|| app.data.join("orchestrator"));
             let agent = c.agent.clone();
             let main = c.id == MAIN;
-            let (tx, rx) = async_channel::bounded(1);
-            std::thread::spawn(move || {
-                let _ = tx.send_blocking(runtime::run(skills::list(&agent, &folder, main)));
-            });
+            let rx = skills::load(agent, folder, main, app.config.clone(), false);
             glib::MainContext::default().spawn_local(clone!(@weak app,@weak c=>async move {
                 let result=rx.recv().await.unwrap_or_else(|_|Err("Command discovery stopped.".into()));
                 c.picker.loading.set(false);
@@ -134,6 +135,7 @@ impl Picker {
         };
         if text.starts_with('/') {
             items.extend(LOCAL.iter().map(|(name, description, _)| Skill {
+                kind: skills::Kind::Local,
                 name: name.to_string(),
                 source: "Ryn".into(),
                 description: description.to_string(),
