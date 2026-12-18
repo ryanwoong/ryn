@@ -6,6 +6,7 @@ mod explorer;
 mod history;
 mod icons;
 mod landing;
+mod memory;
 mod modal;
 mod profile;
 mod projects;
