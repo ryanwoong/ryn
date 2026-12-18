@@ -14,6 +14,7 @@ mod settings;
 mod sqlite;
 mod terminal;
 mod theme;
+mod tools;
 mod transitions;
 mod view;
 mod workspace;
