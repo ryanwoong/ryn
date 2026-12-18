@@ -1,0 +1,191 @@
+use crate::sqlite::Connection;
+use std::{
+    fs,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    path::Path,
+};
+
+pub struct History(Connection);
+
+#[derive(Debug)]
+pub struct Chat {
+    pub id: String,
+    pub folder: String,
+    pub profile: String,
+    pub native_id: String,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Message {
+    pub position: i64,
+    pub role: String,
+    pub text: String,
+}
+
+pub struct Summary {
+    pub id: String,
+    pub folder: String,
+    pub profile: String,
+    pub title: String,
+    pub updated: String,
+}
+
+pub fn check_private_file(path: &Path) -> Result<(), String> {
+    let meta = path.symlink_metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
+        return Err("Expected a private ryn.db file (mode 600)".into());
+    }
+    Ok(())
+}
+
+impl History {
+    pub fn open(data: &Path) -> Result<Self, String> {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(data)
+            .map_err(|e| e.to_string())?;
+        let path = data.join("ryn.db");
+        match fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(_) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                check_private_file(&path)?;
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+        let db = Connection::open(&path, false)?;
+        db.query("PRAGMA foreign_keys = ON", &[])?;
+        db.query("PRAGMA secure_delete = ON", &[])?;
+        db.query(
+            "CREATE TABLE IF NOT EXISTS chats (
+            id TEXT PRIMARY KEY, project_path TEXT NOT NULL, profile TEXT NOT NULL,
+            provider_session_id TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+            updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+        )",
+            &[],
+        )?;
+        db.query(
+            "CREATE TABLE IF NOT EXISTS messages (
+            chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL, role TEXT NOT NULL CHECK(role IN ('user','assistant')),
+            body TEXT NOT NULL, PRIMARY KEY(chat_id, position)
+        ) WITHOUT ROWID",
+            &[],
+        )?;
+        Ok(Self(db))
+    }
+
+    pub fn store(&self, chat: &Chat, batch: &[Message]) -> Result<(), String> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        let db = &self.0;
+        db.query("BEGIN IMMEDIATE", &[])?;
+        let result = (|| {
+            db.query(
+                "INSERT INTO chats (id,project_path,profile,provider_session_id) VALUES (?,?,?,?)
+                      ON CONFLICT(id) DO UPDATE SET updated_at=unixepoch()",
+                &[&chat.id, &chat.folder, &chat.profile, &chat.native_id],
+            )?;
+            for message in batch {
+                db.query(
+                    "INSERT INTO messages (chat_id,position,role,body) VALUES (?,?,?,?)
+                          ON CONFLICT(chat_id,position) DO UPDATE SET body=excluded.body",
+                    &[
+                        &chat.id,
+                        &message.position.to_string(),
+                        &message.role,
+                        &message.text,
+                    ],
+                )?;
+            }
+            db.query("COMMIT", &[])?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = db.query("ROLLBACK", &[]);
+        }
+        result
+    }
+
+    pub fn list(&self) -> Result<Vec<Summary>, String> {
+        let rows = self.0.query(
+            "SELECT id, project_path, profile,
+            (SELECT substr(body,1,120) FROM messages WHERE chat_id=chats.id ORDER BY position LIMIT 1),
+            strftime('%Y-%m-%d  %H:%M',updated_at,'unixepoch','localtime')
+            FROM chats ORDER BY updated_at DESC, rowid DESC",
+            &[],
+        )?;
+        Ok(rows
+            .into_iter()
+            .map(|row| Summary {
+                id: row[0].clone(),
+                folder: row[1].clone(),
+                profile: row[2].clone(),
+                title: row[3].split_whitespace().collect::<Vec<_>>().join(" "),
+                updated: row[4].clone(),
+            })
+            .collect())
+    }
+
+    pub fn read(&self, id: &str) -> Result<Vec<Message>, String> {
+        self.0
+            .query(
+                "SELECT position,role,body FROM messages WHERE chat_id=? ORDER BY position",
+                &[id],
+            )?
+            .into_iter()
+            .map(|row| {
+                Ok(Message {
+                    position: row[0].parse().map_err(|_| "Invalid message position")?,
+                    role: row[1].clone(),
+                    text: row[2].clone(),
+                })
+            })
+            .collect()
+    }
+
+    pub fn delete(&self, id: &str) -> Result<(), String> {
+        self.0.query("DELETE FROM chats WHERE id=?", &[id])?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejected_batch_leaves_no_partial_chat() {
+        let root = tempfile::tempdir().unwrap();
+        let history = History::open(root.path()).unwrap();
+        let chat = Chat {
+            id: "id".into(),
+            folder: "project".into(),
+            profile: "Claude".into(),
+            native_id: "session".into(),
+        };
+        let messages = [
+            Message {
+                position: 1,
+                role: "user".into(),
+                text: "hello".into(),
+            },
+            Message {
+                position: 2,
+                role: "tool".into(),
+                text: "hidden".into(),
+            },
+        ];
+        assert!(history.store(&chat, &messages).is_err());
+        assert!(history.list().unwrap().is_empty());
+        assert!(history.read(&chat.id).unwrap().is_empty());
+        history.store(&chat, &messages[..1]).unwrap();
+        assert_eq!(history.read(&chat.id).unwrap(), messages[..1]);
+    }
+}
