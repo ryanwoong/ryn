@@ -9,6 +9,7 @@ pub enum Icon {
     Moon,
     Settings,
     Chevron,
+    ChevronRight,
     Sun,
     Folder,
     Plus,
@@ -18,6 +19,10 @@ pub enum Icon {
     Shell,
     Panel,
     Arrow,
+    Send,
+    Stop,
+    Tasks,
+    Activity,
     Home,
     History,
     Database,
@@ -35,6 +40,7 @@ pub fn agent(profile: Profile, size: i32) -> DrawingArea {
     icon(
         match profile {
             Profile::Claude => Claude,
+            Profile::Native => Mark,
             Profile::Codex => Codex,
             Profile::Shell | Profile::Custom => Shell,
         },
@@ -72,7 +78,11 @@ fn paint(shape: Icon, c: &Context, size: i32) {
             }
             c.close_path();
         }
-        Chevron => {
+        Chevron | ChevronRight => {
+            if matches!(shape, ChevronRight) {
+                c.translate(0., 24.);
+                c.rotate(-PI / 2.);
+            }
             line(6., 9., 12., 15.);
             c.line_to(18., 9.);
         }
@@ -150,6 +160,30 @@ fn paint(shape: Icon, c: &Context, size: i32) {
                 line(7., 10., 10., 13.);
                 c.line_to(7., 16.);
                 line(13., 16., 16., 16.);
+            }
+        }
+        Send => {
+            c.set_line_width(2.3);
+            line(12., 20., 12., 4.);
+            line(5., 11., 12., 4.);
+            c.line_to(19., 11.);
+        }
+        Stop => {
+            c.rectangle(6., 6., 12., 12.);
+            c.fill_preserve().unwrap();
+        }
+        Activity => {
+            line(2., 12., 7., 12.);
+            c.line_to(10., 4.);
+            c.line_to(14., 20.);
+            c.line_to(17., 12.);
+            c.line_to(22., 12.);
+        }
+        Tasks => {
+            for y in [7., 16.] {
+                line(3., y, 5., y + 2.);
+                c.line_to(9., y - 2.);
+                line(13., y, 21., y);
             }
         }
         Arrow => {

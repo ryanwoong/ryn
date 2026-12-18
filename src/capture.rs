@@ -50,7 +50,7 @@ impl Capture {
                 })
         };
         let source = match profile.kind {
-            Profile::Shell | Profile::Custom => return None,
+            Profile::Native | Profile::Shell | Profile::Custom => return None,
             Profile::Claude => {
                 native_id = id.clone();
                 launch

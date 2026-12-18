@@ -1,20 +1,26 @@
 mod agents;
 mod archive;
 mod capture;
+mod chats;
 mod credentials;
 mod explorer;
 mod history;
 mod icons;
 mod landing;
+mod memory;
 mod modal;
+mod preferences;
 mod profile;
 mod projects;
+mod runtime;
 mod settings;
 mod sqlite;
 mod terminal;
 mod theme;
+mod tools;
 mod transitions;
 mod view;
+mod workspace;
 
 #[cfg(test)]
 mod tests;
@@ -58,6 +64,7 @@ struct App {
     project_links: RefCell<Vec<(PathBuf, gtk::Button)>>,
     agents: RefCell<Vec<Agent>>,
     sessions: RefCell<Vec<Session>>,
+    chats: RefCell<std::collections::HashMap<String, Rc<chats::Chat>>>,
     sequence: Cell<usize>,
 }
 
@@ -102,12 +109,14 @@ impl App {
             folder: RefCell::new(None),
             project_links: RefCell::new(Vec::new()),
             sessions: RefCell::new(Vec::new()),
+            chats: Default::default(),
             sequence: Cell::new(0),
         });
         app.ui.set_theme(app.theme.get());
         Self::connect(&app);
         app.ui.set_profile(app.agents.borrow().first());
         app.ui.window.show_all();
+        app.refresh_defaults();
         app.ui.landing.reset(true);
         app.refresh_projects();
         app.show(None);
@@ -117,6 +126,20 @@ impl App {
     fn connect(app: &Rc<Self>) {
         let ui = &app.ui;
         Self::connect_general(app);
+        Self::connect_settings_sections(app);
+        ui.orchestrator
+            .connect_clicked(clone!(@weak app=>move |_| app.open_main()));
+        ui.setup_profile
+            .connect_clicked(clone!(@weak app => move |_| {
+                if app.has_managed_profile() {
+                    app.open_settings(false);
+                } else {
+                    app.open_settings(true);
+                    if app.ui.settings.profiles.add.is_sensitive() {
+                        app.edit_agent(None);
+                    }
+                }
+            }));
         ui.toggle.connect_clicked(clone!(@weak app => move |_| {
             let show = !app.ui.sidebar.reveals_child();
             app.ui.sidebar.set_reveal_child(show);
@@ -145,14 +168,21 @@ impl App {
             .modal
             .connect_dismiss(clone!(@weak app => move || app.close_settings()));
         ui.start.connect_clicked(clone!(@weak app => move |_| {
-            let agent = app.agents.borrow().first().cloned();
-            if let Some(agent) = agent {
-                app.launch(agent);
+            if !app.agents.borrow().is_empty() {
+                match app.default_agent(){
+                    Ok(agent)=>app.launch(agent),
+                    Err(error)=>app.error(&error)
+                }
             } else {
                 app.open_settings(true);
-                if app.ui.settings.agents.add.is_sensitive() {
+                if app.ui.settings.profiles.add.is_sensitive() {
                     app.edit_agent(None);
                 }
+            }
+        }));
+        ui.start_with.connect_clicked(clone!(@weak app => move |b| {
+            if let Err(e) = app.launch_menu(b) {
+                app.error(&e)
             }
         }));
         ui.shell
@@ -164,7 +194,7 @@ impl App {
         );
         ui.window.connect_delete_event(
             clone!(@weak app => @default-return Propagation::Proceed, move |_,_| {
-                let running = app.sessions.borrow().iter().any(|s| s.live.get());
+                let running = app.sessions.borrow().iter().any(|s| s.live.get())||app.chats.borrow().values().any(|c|c.busy());
                 if running && !app.confirm("Quit ryn and end all running sessions?","Quit ryn") {
                     return Propagation::Stop;
                 }
@@ -217,8 +247,12 @@ impl App {
     }
 
     fn confirm(&self, message: &str, action: &str) -> bool {
+        Self::confirm_for(&self.ui.window, message, action)
+    }
+
+    fn confirm_for(parent: &impl IsA<gtk::Window>, message: &str, action: &str) -> bool {
         let dialog = gtk::MessageDialog::new(
-            Some(&self.ui.window),
+            Some(parent),
             gtk::DialogFlags::MODAL,
             gtk::MessageType::Question,
             gtk::ButtonsType::None,
@@ -336,25 +370,40 @@ impl App {
     }
 
     fn open_settings(self: &Rc<Self>, profiles: bool) {
-        self.ui.settings.open(&self.ui.window, profiles);
         if profiles {
-            self.refresh_profiles();
+            self.settings_page(preferences::Section::Profiles, "");
+            self.ui.settings.open(&self.ui.window, true);
+        } else {
+            self.open_workspace_settings(preferences::Section::Orchestrator, "");
         }
     }
 
-    fn close_settings(&self) {
-        if !self.ui.settings.agents.page.is_sensitive() {
+    fn open_workspace_settings(self: &Rc<Self>, section: preferences::Section, target: &str) {
+        self.settings_page(section, target);
+        self.ui.settings.open(&self.ui.window, false);
+    }
+
+    fn close_settings(self: &Rc<Self>) {
+        if !self.ui.settings.profiles.page.is_sensitive() {
             return;
         }
         self.ui.settings.modal.close();
-        self.ui.settings.agents.cancel_edit();
-        self.ui.settings.agents.clear_login();
+        self.ui.settings.profiles.cancel_edit();
+        self.ui.settings.profiles.clear_login();
+        if self.ui.pages.visible_child().as_ref() == Some(self.ui.main_setup.upcast_ref()) {
+            self.open_main();
+        }
     }
 
     fn show(&self, id: Option<usize>) {
         let ui = &self.ui;
         let sessions = self.sessions.borrow();
-        ui.sessions_title.set_visible(!sessions.is_empty());
+        ui.sessions_title
+            .set_visible(!sessions.is_empty() || self.has_workers());
+        highlight(&ui.orchestrator, false);
+        for c in self.chats.borrow().values() {
+            highlight(&c.row, false);
+        }
         for s in sessions.iter() {
             highlight(&s.row, Some(s.id) == id);
         }
@@ -369,6 +418,7 @@ impl App {
         {
             self.folder.replace(None);
         }
+        self.refresh_defaults();
         let active = self.folder.borrow();
         let project = active.as_ref().is_some_and(|path| self.registered(path));
         ui.new_chat.set_visible(project);
@@ -430,8 +480,36 @@ impl App {
         } else {
             self.ui
                 .sessions_title
-                .set_visible(!self.sessions.borrow().is_empty());
+                .set_visible(!self.sessions.borrow().is_empty() || self.has_workers());
         }
+    }
+
+    fn launch_menu(self: &Rc<Self>, b: &gtk::Button) -> workspace::Result<()> {
+        let w = workspace::Workspace::load(&self.config)?;
+        let folder = self
+            .folder
+            .borrow()
+            .clone()
+            .ok_or("Open a project first.")?;
+        let menu = gtk::Menu::new();
+        let agents = self.agents.borrow();
+        let app = self;
+        for agent in agents.iter() {
+            let Ok(selected) = w.resolve(&agents, Some(&folder), &agent.id, "") else {
+                continue;
+            };
+            let item = gtk::MenuItem::with_label(&format!("Start with {}", agent.name));
+            item.connect_activate(clone!(@weak app=>move |_|app.launch(selected.clone())));
+            menu.append(&item);
+        }
+        let project = gtk::MenuItem::with_label("Project defaults…");
+        project.connect_activate(clone!(@weak app => move |_| {
+            app.open_workspace_settings(preferences::Section::Projects, &folder.to_string_lossy());
+        }));
+        menu.append(&project);
+        menu.show_all();
+        menu.popup_at_widget(b, gdk::Gravity::SouthWest, gdk::Gravity::NorthWest, None);
+        Ok(())
     }
 
     fn launch(self: &Rc<Self>, profile: Agent) {
@@ -440,9 +518,27 @@ impl App {
             self.go_home();
             return;
         };
+        if profile.kind == Profile::Native
+            || (profile.options.managed && matches!(profile.kind, Profile::Claude | Profile::Codex))
+        {
+            match self.managed(&workspace::uuid(), Some(folder), profile, false) {
+                Ok(chat) => self.focus_chat(&chat),
+                Err(e) => self.error(&e),
+            }
+            return;
+        }
+        let instructions = if matches!(profile.kind, Profile::Claude | Profile::Codex) {
+            match workspace::Workspace::load(&self.config) {
+                Ok(w) => w.instructions(&profile, Some(&folder)),
+                Err(e) => return self.error(&e),
+            }
+        } else {
+            String::new()
+        };
         if !self.ui.start.is_sensitive() {
             return;
         }
+        self.ui.start_with.set_sensitive(false);
         self.ui.start.set_sensitive(false);
         self.ui.shell.set_sensitive(false);
         let loading = transitions::busy("Launching…");
@@ -451,12 +547,21 @@ impl App {
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
             let result = gtk::gio::spawn_blocking(move || {
-                let launch = profile.prepare(&folder);
+                let launch = profile.prepare(&folder).map(|mut launch| {
+                    runtime::cli::terminal(
+                        &mut launch,
+                        profile.kind,
+                        &profile.options.model,
+                        &instructions,
+                    );
+                    launch
+                });
                 (profile, folder, launch)
             })
             .await;
             let Some(app) = weak.upgrade() else { return };
             app.ui.composer.remove(&loading);
+            app.ui.start_with.set_sensitive(true);
             app.ui.start.set_sensitive(true);
             app.ui.shell.set_sensitive(true);
             match result {
@@ -573,6 +678,15 @@ impl App {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("mcp"))
+        && let Some(socket) = std::env::args_os().nth(2)
+    {
+        if let Err(e) = runtime::mcp::proxy(Path::new(&socket)) {
+            eprintln!("MCP connection failed ({e})");
+            std::process::exit(1)
+        }
+        return;
+    }
     glib::set_application_name("ryn");
     glib::set_prgname(Some("ryn"));
     if gtk::init().is_err() {
@@ -597,6 +711,6 @@ fn main() {
             _ => app.error(&format!("Choose an existing folder ({})", folder.display())),
         }
     }
-    app.ui.window.connect_destroy(|_| gtk::main_quit());
+    app.ui.window.connect_destroy(clone!(@weak app => move |_| {for c in app.chats.borrow().values(){c.stop()}gtk::main_quit()}));
     gtk::main();
 }

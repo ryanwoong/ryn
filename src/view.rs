@@ -18,6 +18,31 @@ pub fn styled<T: IsA<gtk::Widget>>(widget: T, class: &str) -> T {
     widget
 }
 
+pub fn app_window<T: IsA<gtk::Widget>>(window: T) -> T {
+    let window = styled(window, "ryn");
+    let press = gtk::GestureMultiPress::new(&window);
+    press.set_propagation_phase(gtk::PropagationPhase::Capture);
+    press.set_button(0);
+    press.connect_pressed(|gesture, _, _, _| {
+        if let Some(widget) = gesture.widget() {
+            widget.style_context().remove_class("keyboard-navigation");
+        }
+    });
+    window.connect_key_press_event(move |window, event| {
+        use gtk::gdk::keys::constants as key;
+        if !press.is_active()
+            && matches!(
+                event.keyval(),
+                key::Tab | key::ISO_Left_Tab | key::Up | key::Down | key::Left | key::Right
+            )
+        {
+            window.style_context().add_class("keyboard-navigation");
+        }
+        glib::Propagation::Proceed
+    });
+    window
+}
+
 pub fn label(text: &str, class: &str) -> Label {
     let label = styled(Label::new(Some(text)), class);
     label.set_xalign(0.);
@@ -70,6 +95,9 @@ pub struct View {
     pub landing: Landing,
     pub go_home: Button,
     pub history: Button,
+    pub orchestrator: Button,
+    pub main_setup: Box,
+    pub setup_profile: Button,
     pub archive: Box,
     pub pages: gtk::Stack,
     pub composer: Box,
@@ -80,6 +108,7 @@ pub struct View {
     pub preferences: Button,
     pub profile: Button,
     pub start: Button,
+    pub start_with: Button,
 }
 
 impl View {
@@ -104,6 +133,8 @@ impl View {
     }
 
     pub fn set_profile(&self, profile: Option<&Agent>) {
+        self.start_with.set_no_show_all(true);
+        self.start_with.set_visible(profile.is_some());
         self.profile.set_no_show_all(true);
         self.profile.set_visible(profile.is_some());
         if let Some(child) = self.profile.child() {
@@ -125,7 +156,7 @@ impl View {
             name.set_max_width_chars(23);
             name.set_ellipsize(gtk::pango::EllipsizeMode::End);
             row.add(&name);
-            row.add(&icon(Chevron, 16));
+            row.add(&icon(Icon::Settings, 16));
             self.profile.add(&row);
             row.show_all();
             action.add(&label("Start chat", "start-label"));
@@ -150,7 +181,7 @@ impl View {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
 
-        let window = styled(gtk::Window::new(gtk::WindowType::Toplevel), "ryn");
+        let window = app_window(gtk::Window::new(gtk::WindowType::Toplevel));
         window.set_title("ryn");
         window
             .set_icon(gtk::gdk::pixbuf_get_from_surface(&surface(Mark, 64), 0, 0, 64, 64).as_ref());
@@ -202,6 +233,8 @@ impl View {
         let landing = Landing::new();
         let go_home = nav(Home, "Home", "Ctrl ⇧ H");
         sidebar.add(&go_home);
+        let orchestrator = nav(Mark, "Orchestrator", "");
+        sidebar.add(&orchestrator);
         let history = nav(History, "Chat history", "Ctrl ⇧ Y");
         sidebar.add(&history);
         sidebar.add(&new_chat);
@@ -225,6 +258,25 @@ impl View {
         let pages = transitions::stack();
         pages.set_homogeneous(false);
         pages.add(&landing.page);
+        let main_setup = Box::new(Vertical, 0);
+        main_setup.set_halign(Align::Center);
+        main_setup.set_valign(Align::Center);
+        main_setup.add(&icon(Mark, 64));
+        let title = label("Your main chat", "heading");
+        title.set_halign(Align::Center);
+        main_setup.add(&title);
+        let intro = label(
+            "Use a Codex, Claude or Ryn Native profile to chat across projects.",
+            "subtitle",
+        );
+        intro.set_line_wrap(true);
+        intro.set_justify(gtk::Justification::Center);
+        intro.set_max_width_chars(44);
+        main_setup.add(&intro);
+        let setup_profile = styled(styled(Button::new(), "start"), "add");
+        setup_profile.set_halign(Align::Center);
+        main_setup.add(&setup_profile);
+        pages.add(&main_setup);
         let archive = styled(Box::new(Vertical, 16), "archive");
         pages.add(&archive);
         let composer = styled(Box::new(Vertical, 0), "composer");
@@ -245,6 +297,11 @@ impl View {
         let profile = styled(Button::new(), "current-profile");
         profile.set_tooltip_text(Some("Change default agent profile"));
         launch.add(&profile);
+        let start_with = button("current-profile", &icon(Chevron, 16));
+        start_with.set_tooltip_text(Some(
+            "Start with another profile or change project defaults",
+        ));
+        launch.add(&start_with);
         let start = styled(Button::new(), "start");
         launch.pack_end(&start, false, false, 0);
         composer.add(&launch);
@@ -269,6 +326,9 @@ impl View {
             landing,
             go_home,
             history,
+            orchestrator,
+            main_setup,
+            setup_profile,
             archive,
             sessions_title,
             project_crumb,
@@ -281,6 +341,7 @@ impl View {
             settings,
             profile,
             start,
+            start_with,
         }
     }
 }

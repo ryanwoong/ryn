@@ -103,6 +103,30 @@ fn save_with(
     Ok(cleaned)
 }
 
+pub fn save_provider(
+    config: &Path,
+    w: &crate::workspace::Workspace,
+    new: &str,
+    value: &str,
+    old: &str,
+) -> Result<(), String> {
+    let changed = new != old;
+    if changed && !new.is_empty() {
+        run(Path::new(TOOL), "store", new, Some(value))?;
+    }
+    if let Err(e) = w.save(config) {
+        if changed && !new.is_empty() {
+            let _ = run(Path::new(TOOL), "clear", new, None);
+        }
+        return Err(e);
+    }
+    if changed && !old.is_empty() && !w.providers.values().any(|p| p.secret == old) {
+        run(Path::new(TOOL), "clear", old, None)
+            .map_err(|_| "Saved, but the previous key could not be removed from your wallet.")?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

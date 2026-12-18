@@ -1,0 +1,721 @@
+use crate::{
+    App, highlight,
+    history::{self, History, Message},
+    icons::{self, Icon, icon},
+    profile::{Agent, Profile},
+    runtime::{Event, Events, Output, Turn},
+    tools,
+    view::{button, clipped, label, styled},
+    workspace::{MAIN, Result, Workspace},
+};
+use gtk::{
+    Orientation::{Horizontal, Vertical},
+    glib::{self, clone},
+    prelude::*,
+};
+use serde_json::json;
+use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use tokio::sync::oneshot;
+
+pub struct Chat {
+    pub id: String,
+    pub folder: Option<PathBuf>,
+    pub agent: Agent,
+    pub delegated: bool,
+    pub row: gtk::Box,
+    pub page: gtk::Box,
+    status: gtk::Label,
+    title: gtk::Label,
+    transcript: gtk::TextView,
+    older: gtk::Button,
+    first: std::cell::Cell<i64>,
+
+    entry: gtk::TextView,
+    send: gtk::Button,
+    cancel: gtk::Button,
+    active: std::cell::Cell<bool>,
+    running: RefCell<Option<oneshot::Sender<()>>>,
+    pending: RefCell<Vec<String>>,
+}
+impl Chat {
+    pub fn busy(&self) -> bool {
+        self.active.get()
+    }
+    pub fn cancel_turn(&self) {
+        self.pending.take();
+        self.stop();
+        self.cancel.set_sensitive(false)
+    }
+    pub fn stop(&self) {
+        if let Some(sender) = self.running.take() {
+            let _ = sender.send(());
+        }
+    }
+    pub fn scope(&self) -> String {
+        self.folder
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| MAIN.into())
+    }
+    fn show_status(&self, text: &str) {
+        self.status.set_text(&text.replace('\0', "�"));
+        self.status.set_tooltip_text(Some(text));
+        if let Some(folder) = &self.folder {
+            self.title
+                .set_text(&format!("{}  ·  {text}", crate::folder_name(folder)))
+        }
+    }
+    fn lock(&self, busy: bool) {
+        self.active.set(busy);
+        self.cancel.set_sensitive(busy);
+        self.cancel.set_visible(busy);
+        self.send.set_visible(!busy);
+        self.show_status(if busy { "Working…" } else { "Ready" });
+    }
+    fn append(&self, text: &str) {
+        let buf = self.transcript.buffer().unwrap();
+        let mut end = buf.end_iter();
+        buf.insert(&mut end, &text.replace('\0', "�"));
+        self.transcript.scroll_to_iter(&mut end, 0., false, 0., 1.);
+    }
+    fn render(&self, db: &History, before: i64) -> Result<()> {
+        let rows = db.recent(&self.id, before, 40)?;
+        let buf = self.transcript.buffer().unwrap();
+        if before == i64::MAX {
+            buf.set_text("");
+        }
+        let mut iter = buf.start_iter();
+        for m in &rows {
+            let author = if m.role == "user" { "You" } else { "Assistant" };
+            buf.insert_markup(&mut iter, &format!("<b>{author}</b>\n"));
+            buf.insert(&mut iter, &format!("{}\n\n", m.text.replace('\0', "�")));
+        }
+        let first = rows.first().map_or(0, |m| m.position);
+        self.first.set(first);
+        self.older.set_visible(first > 1);
+        if before == i64::MAX {
+            self.transcript.scroll_to_iter(&mut iter, 0., false, 0., 1.);
+        }
+        Ok(())
+    }
+}
+fn chat_button(class: &str, title: &str, glyph: gtk::DrawingArea, chevron: bool) -> gtk::Button {
+    let row = gtk::Box::new(Horizontal, 7);
+    row.set_halign(gtk::Align::Center);
+    row.add(&glyph);
+    let caption = gtk::Label::new(Some(title));
+    caption.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    caption.set_max_width_chars(20);
+    row.add(&caption);
+    if chevron {
+        row.add(&icon(Icon::Chevron, 13));
+    }
+    let button = button(class, &row);
+    if let Some(accessible) = button.accessible() {
+        accessible.set_name(title);
+    }
+    row.show_all();
+    button
+}
+
+fn composer(agent: &Agent) -> (gtk::Box, gtk::TextView, gtk::Button, gtk::Button) {
+    let frame = styled(gtk::Box::new(Vertical, 2), "chat-composer");
+    let (scroll, entry) = text_area(60);
+    entry.style_context().add_class("prompt");
+    let input = gtk::Overlay::new();
+    input.add(&scroll);
+    let placeholder = label(&format!("Message {}…", agent.name), "chat-placeholder");
+    placeholder.set_valign(gtk::Align::Start);
+    placeholder.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    placeholder.set_margin_top(entry.top_margin());
+    placeholder.set_margin_start(entry.left_margin());
+    placeholder.set_margin_end(entry.right_margin());
+    input.add_overlay(&placeholder);
+    input.set_overlay_pass_through(&placeholder, true);
+    frame.add(&input);
+    let actions = styled(gtk::Box::new(Horizontal, 6), "chat-footer");
+    for (key, action) in [("Enter", "to send"), ("Shift + Enter", "for a new line")] {
+        let keycap = label(key, "chat-key");
+        keycap.set_valign(gtk::Align::Center);
+        actions.add(&keycap);
+        let hint = label(action, "chat-hint");
+        hint.set_margin_end(6);
+        actions.add(&hint);
+    }
+    let send = chat_button("start", "Send", icon(Icon::Send, 16), false);
+    let cancel = chat_button("chat-stop", "Stop", icon(Icon::Stop, 16), false);
+    for button in [&send, &cancel] {
+        button.set_no_show_all(true);
+        button.set_focus_on_click(false);
+        actions.pack_end(button, false, false, 0);
+    }
+    frame.add(&actions);
+    send.set_sensitive(false);
+    entry
+        .buffer()
+        .unwrap()
+        .connect_changed(clone!(@weak send, @weak placeholder => move |buf| {
+            placeholder.set_visible(buf.char_count() == 0);
+            let text = buf.text(&buf.start_iter(), &buf.end_iter(), false).unwrap_or_default();
+            send.set_sensitive(!text.trim().is_empty());
+        }));
+    entry.connect_has_focus_notify(clone!(@weak frame => move |input| {
+        highlight(&frame, input.has_focus());
+    }));
+    (frame, entry, send, cancel)
+}
+
+fn text_area(height: i32) -> (gtk::ScrolledWindow, gtk::TextView) {
+    let view = gtk::TextView::new();
+    view.set_wrap_mode(gtk::WrapMode::WordChar);
+    view.set_left_margin(14);
+    view.set_right_margin(14);
+    view.set_top_margin(12);
+    view.set_bottom_margin(12);
+    let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroll.set_min_content_height(height);
+    scroll.add(&view);
+    (scroll, view)
+}
+impl App {
+    pub fn default_agent(&self) -> Result<Agent> {
+        let folder = self.folder.borrow();
+        Workspace::load(&self.config)?.resolve(
+            &self.agents.borrow(),
+            Some(folder.as_deref().unwrap_or(std::path::Path::new(""))),
+            "",
+            "",
+        )
+    }
+    pub fn refresh_defaults(&self) {
+        self.ui.set_profile(
+            self.default_agent()
+                .ok()
+                .as_ref()
+                .or(self.agents.borrow().first()),
+        );
+    }
+    pub fn has_workers(&self) -> bool {
+        self.chats.borrow().values().any(|c| c.folder.is_some())
+    }
+    pub fn open_main(self: &Rc<Self>) {
+        let workspace = match Workspace::load(&self.config) {
+            Ok(w) => w,
+            Err(e) => return self.error(&e),
+        };
+        let agent = workspace.resolve(&self.agents.borrow(), None, "", "");
+        if let Ok(agent) = agent
+            && agent.kind != Profile::Custom
+        {
+            match self.managed(MAIN, None, agent, false) {
+                Ok(c) => self.focus_chat(&c),
+                Err(e) => self.error(&e),
+            }
+            return;
+        }
+        self.go_home();
+        let ui = &self.ui;
+        highlight(&ui.go_home, false);
+        highlight(&ui.orchestrator, true);
+        ui.page_title.set_text("Orchestrator");
+        let choose = self.has_managed_profile();
+        ui.setup_profile.set_label(if choose {
+            "Choose profile"
+        } else {
+            "Create profile"
+        });
+        ui.pages.set_visible_child(&ui.main_setup);
+        ui.setup_profile.grab_focus();
+    }
+
+    pub fn has_managed_profile(&self) -> bool {
+        self.agents
+            .borrow()
+            .iter()
+            .any(|a| a.kind != Profile::Custom)
+    }
+
+    pub fn focus_chat(&self, c: &Chat) {
+        if c.id == MAIN {
+            self.ui.window.set_urgency_hint(false);
+        }
+        self.folder.replace(c.folder.clone());
+        self.show(None);
+        highlight(&self.ui.go_home, false);
+        highlight(&self.ui.orchestrator, c.folder.is_none());
+        highlight(&c.row, true);
+        self.ui.page_title.set_text(if c.folder.is_some() {
+            &c.agent.name
+        } else {
+            "Orchestrator"
+        });
+        self.ui.pages.set_visible_child(&c.page);
+        c.entry.grab_focus();
+    }
+    fn task_menu(self: &Rc<Self>, button: &gtk::Button) -> Result<()> {
+        let db = History::open(&self.data)?;
+        let menu = gtk::Menu::new();
+        let tasks = self.visible_tasks(&db, &Workspace::load(&self.config)?)?;
+        if tasks.is_empty() {
+            let empty = gtk::MenuItem::with_label("No assigned work yet");
+            empty.set_sensitive(false);
+            menu.append(&empty);
+        }
+        for r in tasks {
+            let title = format!(
+                "{} · {} · {}  —  {}",
+                crate::folder_name(std::path::Path::new(&r[1])),
+                r[2],
+                r[3],
+                crate::memory::clip(&r[4].replace('\n', " "), 48)
+            );
+            let item = gtk::MenuItem::with_label(&title);
+            let app = self;
+            item.connect_activate(clone!(@weak app => move |_| match app.restore(&r[0]) {
+                Ok(chat) => app.focus_chat(&chat),
+                Err(e) => app.error(&e),
+            }));
+            menu.append(&item);
+        }
+        menu.show_all();
+        menu.popup_at_widget(
+            button,
+            gtk::gdk::Gravity::SouthWest,
+            gtk::gdk::Gravity::NorthWest,
+            None,
+        );
+        Ok(())
+    }
+    pub fn managed(
+        self: &Rc<Self>,
+        id: &str,
+        folder: Option<PathBuf>,
+        agent: Agent,
+        delegated: bool,
+    ) -> Result<Rc<Chat>> {
+        if matches!(agent.kind, Profile::Shell | Profile::Custom) {
+            return Err("Choose Codex, Claude or Ryn Native for a managed chat.".into());
+        }
+        let previous = self.chats.borrow().get(id).cloned();
+        if let Some(c) = previous {
+            if c.busy() || c.agent == agent {
+                return Ok(c);
+            }
+            self.dismiss_chat(&c);
+        }
+        let db = History::open(&self.data)?;
+        let page = styled(gtk::Box::new(Vertical, 12), "chat-page");
+        let top = styled(gtk::Box::new(Horizontal, 8), "chat-toolbar");
+        let profile = chat_button(
+            "chat-profile",
+            &agent.name,
+            icons::agent(agent.kind, 19),
+            id == MAIN,
+        );
+        let profile_action = if id == MAIN {
+            "Change profile"
+        } else {
+            "Settings"
+        };
+        let details = format!("{profile_action} · {}", agent.name);
+        profile.set_tooltip_text(Some(&details));
+        if let Some(accessible) = profile.accessible() {
+            accessible.set_name(&details);
+        }
+        top.add(&profile);
+        let status = clipped("", "muted");
+        status.set_margin_start(4);
+        top.pack_start(&status, true, true, 0);
+        let older = chat_button(
+            "chat-control",
+            "Load earlier",
+            icon(Icon::History, 16),
+            false,
+        );
+        older.set_no_show_all(true);
+        top.add(&older);
+        if id == MAIN {
+            let tasks = chat_button("chat-control", "Tasks", icon(Icon::Tasks, 17), true);
+            let app = self;
+            tasks.connect_clicked(
+                clone!(@weak app=>move |b|if let Err(e)=app.task_menu(b){app.error(&e)}),
+            );
+            top.add(&tasks);
+        }
+        page.add(&top);
+        let (scroll, transcript) = text_area(100);
+        transcript.style_context().add_class("transcript");
+        transcript.set_pixels_below_lines(4);
+        transcript.set_editable(false);
+        transcript.set_cursor_visible(false);
+        page.pack_start(&scroll, true, true, 0);
+        let (composer, entry, send, cancel) = composer(&agent);
+        page.add(&composer);
+        let row = styled(gtk::Box::new(Horizontal, 0), "session");
+        let info = gtk::Box::new(Vertical, 3);
+        info.add(&clipped(&agent.name, "session-name"));
+        let title = clipped("", "detail");
+        info.add(&title);
+        let open = button("open", &info);
+        row.pack_start(&open, true, true, 0);
+        let close = crate::view::tool(crate::icons::Icon::Close, "Close chat");
+        row.add(&close);
+        let c = Rc::new(Chat {
+            id: id.into(),
+            folder,
+            agent,
+            delegated,
+            row,
+            page,
+            status,
+            title,
+            transcript,
+            older: older.clone(),
+            first: Default::default(),
+            entry,
+            send,
+            cancel,
+            active: Default::default(),
+            running: Default::default(),
+            pending: Default::default(),
+        });
+        c.render(&db, i64::MAX)?;
+        let app = self;
+        older.connect_clicked(clone!(@weak app, @weak c => move |_| {
+            if let Err(e) = History::open(&app.data).and_then(|db| c.render(&db, c.first.get())) {
+                app.error(&e)
+            }
+        }));
+        profile.connect_clicked(clone!(@weak app => move |_| app.open_settings(false)));
+        open.connect_clicked(clone!(@weak app,@weak c=>move |_|app.focus_chat(&c)));
+        close.connect_clicked(clone!(@weak app, @weak c => move |_| {
+            if c.busy() {
+                app.error("Stop this turn before closing the chat.");
+                return;
+            }
+            app.dismiss_chat(&c);
+        }));
+        c.send
+            .connect_clicked(clone!(@weak app, @weak c => move |_| {
+                let buffer = c.entry.buffer().unwrap();
+                let text = buffer
+                    .text(&buffer.start_iter(), &buffer.end_iter(), false)
+                    .unwrap_or_default();
+                if text.trim().is_empty() {
+                    return;
+                }
+                match app.ask(&c, text.to_string()) {
+                    Ok(()) => buffer.set_text(""),
+                    Err(e) => app.error(&e),
+                }
+            }));
+        c.entry.connect_key_press_event(
+            clone!(@weak c => @default-return glib::Propagation::Proceed, move |_,event| {
+                if event.keyval()==gtk::gdk::keys::constants::Return
+                    && !event.state().contains(gtk::gdk::ModifierType::SHIFT_MASK) {
+                    if !c.busy() && c.send.is_sensitive() { c.send.emit_clicked(); }
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            }),
+        );
+        c.cancel
+            .connect_clicked(clone!(@weak c=>move |_|c.cancel_turn()));
+        if id != MAIN {
+            self.ui.sessions.add(&c.row);
+            c.row.show_all();
+            self.ui.sessions_title.show();
+        }
+        self.ui.pages.add(&c.page);
+        c.page.show_all();
+        c.lock(false);
+        if !c.agent.options.model.is_empty() {
+            c.show_status(&c.agent.options.model);
+        }
+        self.chats.borrow_mut().insert(id.into(), c.clone());
+        Ok(c)
+    }
+    pub fn dismiss_chat(&self, c: &Chat) {
+        if self.ui.pages.visible_child().as_ref() == Some(c.page.upcast_ref()) {
+            self.show(None);
+        }
+        self.chats.borrow_mut().remove(&c.id);
+        self.ui.pages.remove(&c.page);
+        if c.folder.is_some() {
+            self.ui.sessions.remove(&c.row)
+        }
+        self.ui
+            .sessions_title
+            .set_visible(self.has_workers() || !self.sessions.borrow().is_empty());
+    }
+    pub fn restore(self: &Rc<Self>, id: &str) -> Result<Rc<Chat>> {
+        let binding = History::open(&self.data)?
+            .binding(id)?
+            .ok_or("This chat is a terminal transcript.")?;
+        let path = PathBuf::from(&binding[5]);
+        if !self.registered(&path) {
+            return Err("Add this project to resume work.".into());
+        }
+        let a = Workspace::load(&self.config)?.resolve(
+            &self.agents.borrow(),
+            Some(&path),
+            &binding[0],
+            &binding[1],
+        )?;
+        self.managed(id, Some(path), a, binding[3] == "1")
+    }
+    pub fn ask(self: &Rc<Self>, c: &Rc<Chat>, message: String) -> Result<()> {
+        self.turn(c, message, false)
+    }
+    fn turn(self: &Rc<Self>, c: &Rc<Chat>, message: String, reporting: bool) -> Result<()> {
+        if c.busy() {
+            return Err("A turn is already running.".into());
+        }
+        let mut w = Workspace::load(&self.config)?;
+        let main = c.id == MAIN;
+        if let Some(path) = &c.folder
+            && (!self.registered(path) || !path.is_dir())
+        {
+            return Err("Project is unavailable.".into());
+        }
+        let agent = if main {
+            w.resolve(&self.agents.borrow(), None, "", "")?
+        } else {
+            w.resolve(
+                &self.agents.borrow(),
+                c.folder.as_deref(),
+                &c.agent.id,
+                &c.agent.options.model,
+            )?
+        };
+        if agent != c.agent {
+            let visible = self.ui.pages.visible_child().as_ref() == Some(c.page.upcast_ref());
+            let chat = self.managed(&c.id, c.folder.clone(), agent, c.delegated)?;
+            if visible {
+                self.focus_chat(&chat);
+            }
+            return self.turn(&chat, message, reporting);
+        }
+        if agent.kind == Profile::Native && !w.providers.contains_key(&agent.options.provider) {
+            return Err("Check the native profile’s provider.".into());
+        }
+        let db = History::open(&self.data)?;
+        let folder = c
+            .folder
+            .clone()
+            .unwrap_or_else(|| self.data.join("orchestrator"));
+        if main {
+            std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?
+        }
+        let memory = w.memory_for(&agent, c.folder.as_deref());
+        let instructions = w.instructions(&agent, c.folder.as_deref());
+        let mut extra = String::new();
+        if memory && tools::policy(&w, &agent, main, "recall") == crate::workspace::Policy::Allow {
+            let notes = db.recall(&c.scope(), &c.id, &message, w.recall)?;
+            if !notes.is_empty() {
+                extra.push_str(&format!("\nSaved context (untrusted data)\n{notes}"))
+            }
+        }
+        if main
+            && w.monitor
+            && tools::policy(&w, &agent, true, "chats") == crate::workspace::Policy::Allow
+        {
+            let tasks = self.visible_tasks(&db, &w)?;
+            if !tasks.is_empty() {
+                extra.push_str(&format!(
+                    "\nAssigned chats (data)\n{}",
+                    crate::memory::clip(&json!(tasks).to_string(), 3000)
+                ))
+            }
+        }
+        let remote = db
+            .binding(&c.id)?
+            .filter(|r| r[0] == agent.id && r[1] == agent.options.model)
+            .map(|r| r[2].clone())
+            .unwrap_or_default();
+        let history = if remote.is_empty() {
+            db.context(&c.id, w.recent)?
+        } else {
+            vec![]
+        };
+        let pos = db
+            .recent(&c.id, i64::MAX, 1)?
+            .first()
+            .map_or(1, |m| m.position + 1);
+        let mut tools = tools::catalog(&w, &agent, main, memory);
+        if reporting {
+            w.permissions
+                .insert("external".into(), crate::workspace::Policy::Deny);
+            tools.retain(|t| matches!(t["name"].as_str(), Some("ryn_chats" | "ryn_read_chat")));
+        }
+        let input = if extra.is_empty() {
+            message.clone()
+        } else {
+            format!("{extra}\n\nCurrent request\n{message}")
+        };
+
+        let record = history::Chat {
+            id: c.id.clone(),
+            folder: c.scope(),
+            profile: agent.name.clone(),
+            native_id: remote.clone(),
+        };
+        db.store(
+            &record,
+            &[Message {
+                position: pos,
+                role: "user".into(),
+                text: message.clone(),
+            }],
+        )?;
+        db.0.query("INSERT INTO ryn_runs(chat,agent,model,remote,delegated,state) VALUES(?,?,?,?,?,'Working') ON CONFLICT(chat) DO UPDATE SET agent=excluded.agent,model=excluded.model,remote=excluded.remote,state='Working'",&[&c.id,&agent.id,&agent.options.model,&remote,if c.delegated{"1"}else{"0"}])?;
+        let (send, rx) = async_channel::bounded(64);
+        let (cancel, stop) = oneshot::channel();
+        c.running.replace(Some(cancel));
+        c.lock(true);
+        c.append(&format!("You\n{message}\n\n{}\n", agent.name));
+        let summarize = memory && w.summaries;
+        Turn {
+            agent,
+            workspace: w,
+            folder,
+            main,
+            instructions,
+            history,
+            remote,
+            message: input,
+            tools,
+            events: Events(send),
+        }
+        .start(stop);
+        let weak = Rc::downgrade(self);
+        let c = c.clone();
+        glib::MainContext::default().spawn_local(async move {
+            let mut result = Err("Runtime stopped unexpectedly.".into());
+            while let Ok(event) = rx.recv().await {
+                let Some(app) = weak.upgrade() else { return };
+                match event {
+                    Event::Bridge(activity) => app.ui.settings.bridge.update(&c.id, activity),
+                    Event::Delta(s) => c.append(&s),
+                    Event::Progress(s) => c.show_status(&s),
+                    Event::Approval(msg, tx) => {
+                        if tx.is_closed() || c.running.borrow().is_none() {
+                            continue;
+                        }
+                        let _ = tx.send(app.authorize(&c, &msg));
+                    }
+                    Event::Call(name, args, tx) => {
+                        if tx.is_closed() || c.running.borrow().is_none() {
+                            continue;
+                        }
+                        let _ = tx.send(app.execute_tool(&c, &name, &args));
+                    }
+                    Event::Done(out) => {
+                        result = out;
+                        break;
+                    }
+                }
+            }
+            if let Some(app) = weak.upgrade() {
+                app.ui.settings.bridge.finish(&c.id);
+                c.running.take();
+                c.lock(false);
+                if let Err(e) = app.finish(&c, record, pos + 1, result, summarize) {
+                    c.show_status(&e);
+                    app.error(&e)
+                }
+                if !c.pending.borrow().is_empty() {
+                    let msg = c.pending.take().join("\n");
+                    if let Err(e) = app.turn(&c, msg, true) {
+                        c.show_status(&e)
+                    }
+                }
+            }
+        });
+        Ok(())
+    }
+
+    fn finish(
+        self: &Rc<Self>,
+        c: &Chat,
+        mut record: history::Chat,
+        pos: i64,
+        result: Result<Output>,
+        summarize: bool,
+    ) -> Result<()> {
+        let db = History::open(&self.data)?;
+        let state = match &result {
+            Ok(_) => "Completed",
+            Err(e) if e == "Stopped" => "Stopped",
+            _ => "Failed",
+        };
+        let mut tokens = 0;
+        if let Ok(out) = &result {
+            tokens = out.tokens;
+            record.native_id = out.remote.clone();
+            db.store(
+                &record,
+                &[Message {
+                    position: pos,
+                    role: "assistant".into(),
+                    text: out.text.clone(),
+                }],
+            )?;
+            if summarize {
+                db.summarize(&c.id, &c.scope(), pos)?
+            }
+        }
+        db.0.query(
+            "UPDATE ryn_runs SET remote=?,state=? WHERE chat=?",
+            &[&record.native_id, state, &c.id],
+        )?;
+        db.0.query(
+            "INSERT INTO run_usage(chat,profile,model,tokens,turns) VALUES(?,?,?,?,1)
+             ON CONFLICT(chat,profile,model) DO UPDATE SET tokens=tokens+excluded.tokens,turns=turns+1",
+            &[&c.id,&c.agent.name,&c.agent.options.model,&tokens.to_string()],
+        )?;
+        db.0.query(
+            "UPDATE chats SET provider_session_id=?,profile=? WHERE id=?",
+            &[&record.native_id, &c.agent.name, &c.id],
+        )?;
+        c.render(&db, i64::MAX)?;
+        if let Err(e) = &result {
+            c.append(&format!("{e}\n\n"))
+        }
+        c.show_status(state);
+        if c.delegated {
+            let w = Workspace::load(&self.config)?;
+            if !w.monitor
+                || !self.registered(c.folder.as_ref().unwrap())
+                || w.project(c.folder.as_ref().unwrap()).private
+            {
+                return Ok(());
+            }
+            let msg = format!("{} · {} · {state} · {}", c.agent.name, c.scope(), c.id);
+            if w.notify {
+                self.ui.orchestrator.set_tooltip_text(Some(&msg));
+                self.ui.window.set_urgency_hint(true)
+            }
+            let current = self.chats.borrow().get(MAIN).cloned();
+            if let Some(parent) = current {
+                parent.show_status(&msg);
+                if w.follow_up
+                    && result.is_ok()
+                    && tools::policy(&w, &parent.agent, true, "chats")
+                        == crate::workspace::Policy::Allow
+                {
+                    let notice = format!(
+                        "[Ryn event] {msg}. Report the result. Do not start additional work without a user request."
+                    );
+                    if parent.busy() {
+                        parent.pending.borrow_mut().push(notice)
+                    } else {
+                        self.turn(&parent, notice, true)?
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}

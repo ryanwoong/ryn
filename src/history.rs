@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-pub struct History(Connection);
+pub struct History(pub(crate) Connection);
 
 #[derive(Debug)]
 pub struct Chat {
@@ -77,6 +77,7 @@ impl History {
         ) WITHOUT ROWID",
             &[],
         )?;
+        crate::memory::install(&db)?;
         Ok(Self(db))
     }
 
@@ -118,7 +119,7 @@ impl History {
             "SELECT id, project_path, profile,
             (SELECT substr(body,1,120) FROM messages WHERE chat_id=chats.id ORDER BY position LIMIT 1),
             strftime('%Y-%m-%d  %H:%M',updated_at,'unixepoch','localtime')
-            FROM chats ORDER BY updated_at DESC, rowid DESC",
+            FROM chats WHERE id != 'orchestrator' ORDER BY updated_at DESC, rowid DESC",
             &[],
         )?;
         Ok(rows

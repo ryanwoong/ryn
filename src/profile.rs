@@ -15,6 +15,7 @@ pub enum Profile {
     Codex,
     Claude,
     Custom,
+    Native,
     #[serde(skip)]
     Shell,
 }
@@ -25,6 +26,7 @@ impl Profile {
             Self::Codex => "Codex",
             Self::Claude => "Claude",
             Self::Custom => "Custom",
+            Self::Native => "Ryn Native",
             Self::Shell => "Terminal",
         }
     }
@@ -33,7 +35,7 @@ impl Profile {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
-            Self::Custom => "",
+            Self::Custom | Self::Native => "",
             Self::Shell => "/bin/sh",
         }
     }
@@ -70,6 +72,10 @@ pub struct Config {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Agent {
+    #[serde(default = "crate::workspace::uuid")]
+    pub id: String,
+    #[serde(default)]
+    pub options: crate::workspace::Options,
     pub name: String,
     pub kind: Profile,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -81,6 +87,11 @@ pub struct Agent {
 impl From<Profile> for Agent {
     fn from(kind: Profile) -> Self {
         Self {
+            id: crate::workspace::uuid(),
+            options: crate::workspace::Options {
+                stream: true,
+                ..Default::default()
+            },
             name: kind.name().into(),
             kind,
             directory: None,
@@ -189,6 +200,7 @@ impl Agent {
             Err(e) => return Err(e.to_string()),
         };
         for record in &mut records {
+            changed |= record.get("id").is_none();
             changed |= migrate(record)?;
         }
         let agents = serde_json::from_value::<Vec<Self>>(records.into())
@@ -202,7 +214,19 @@ impl Agent {
 
     pub fn validate(agents: &[Self]) -> Result<(), String> {
         let mut names = HashSet::new();
+        let mut ids = HashSet::new();
         for agent in agents {
+            if !glib::uuid_string_is_valid(&agent.id) || !ids.insert(&agent.id) {
+                return Err("Invalid or duplicate profile ID.".into());
+            }
+            agent.options.validate()?;
+            if agent.kind == Profile::Native
+                && (agent.options.provider.is_empty()
+                    || agent.options.model.is_empty()
+                    || agent.custom.is_some())
+            {
+                return Err("Select a provider and model for Ryn Native.".into());
+            }
             let name = agent.name.trim();
             if name.is_empty()
                 || name.chars().count() > 40
@@ -439,6 +463,9 @@ impl Agent {
     }
 
     pub fn connection(&self) -> Connection {
+        if self.kind == Profile::Native {
+            return Connection::Configured;
+        }
         if let Err(e) = resolve(&self.program()) {
             return Connection::Missing(e);
         }

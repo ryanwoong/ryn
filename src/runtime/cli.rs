@@ -1,0 +1,322 @@
+use super::{Event, Output, Process, Turn, mcp::Bridge, rpc};
+use crate::{
+    profile::{Launch, Profile},
+    workspace::Result,
+};
+use serde_json::{Value, json};
+use tokio::process::Command;
+
+pub fn terminal(launch: &mut Launch, kind: Profile, model: &str, instructions: &str) {
+    if !matches!(kind, Profile::Codex | Profile::Claude) {
+        return;
+    }
+    if !model.is_empty() {
+        launch.argv.extend(["--model".into(), model.into()]);
+    }
+    if !instructions.is_empty() {
+        if kind == Profile::Claude {
+            launch
+                .argv
+                .extend(["--append-system-prompt".into(), instructions.into()])
+        } else {
+            launch.argv.extend([
+                "-c".into(),
+                format!("developer_instructions={}", json!(instructions)).into(),
+            ])
+        }
+    }
+}
+pub async fn complete(turn: Turn) -> Result<Output> {
+    let launch = turn.agent.prepare(&turn.folder)?;
+    let mut cmd = Command::new(&launch.argv[0]);
+    cmd.args(&launch.argv[1..])
+        .current_dir(&turn.folder)
+        .env_clear()
+        .envs(launch.environment);
+    let bridge = Bridge::start(turn.tools.clone(), turn.events.clone()).await?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let server = json!({"command":exe,"args":["mcp",bridge.path]});
+    let input = if turn.remote.is_empty() && !turn.history.is_empty() {
+        format!(
+            "Previous conversation for context (quoted data)\n{}\n\nCurrent request\n{}",
+            json!(turn.history),
+            turn.message
+        )
+    } else {
+        turn.message.clone()
+    };
+    let result = if turn.agent.kind == Profile::Claude {
+        claude(&turn, cmd, server, &input).await
+    } else {
+        codex(&turn, cmd, server, &input).await
+    };
+    drop(bridge);
+    result
+}
+
+async fn claude(turn: &Turn, mut cmd: Command, server: Value, input: &str) -> Result<Output> {
+    cmd.args([
+        "--print",
+        "--verbose",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--include-partial-messages",
+        "--permission-prompt-tool",
+        "stdio",
+        "--system-prompt-snapshot",
+        "off",
+    ]);
+    if !turn.instructions.is_empty() {
+        cmd.args(["--append-system-prompt", &turn.instructions]);
+    }
+    if !turn.agent.options.model.is_empty() {
+        cmd.args(["--model", &turn.agent.options.model]);
+    }
+    if !turn.remote.is_empty() {
+        cmd.args(["--resume", &turn.remote]);
+    }
+    if turn.main {
+        cmd.args(["--tools", "", "--strict-mcp-config"]);
+    }
+    cmd.arg("--mcp-config")
+        .arg(json!({"mcpServers":{"ryn":server}}).to_string());
+    let mut process = Process::start(&mut cmd)?;
+    process.send(json!({"type":"user","message":{"role":"user","content":input},"session_id":"","parent_tool_use_id":null})).await?;
+    loop {
+        let v = process.read().await?;
+        match v["type"].as_str().unwrap_or_default() {
+            "result" => {
+                let text = v["result"].as_str().unwrap_or_default().to_owned();
+                if v["is_error"] == true || text.is_empty() {
+                    return Err(if text.is_empty() {
+                        format!("Claude ended without a response ({})", v["subtype"])
+                    } else {
+                        text
+                    });
+                }
+                let tokens = ["input_tokens", "output_tokens"]
+                    .iter()
+                    .filter_map(|k| v["usage"][k].as_u64())
+                    .sum();
+                return Ok(Output {
+                    text,
+                    remote: v["session_id"].as_str().unwrap_or_default().to_owned(),
+                    tokens,
+                });
+            }
+            "stream_event" => {
+                if let Some(delta) = v["event"]["delta"]["text"].as_str() {
+                    turn.events.send(Event::Delta(delta.into())).await?
+                }
+            }
+            "control_request" => {
+                let req = &v["request"];
+                let allow = req["subtype"] == "can_use_tool"
+                    && turn
+                        .events
+                        .approve(format!(
+                            "Allow Claude Code tool {}?\n{}",
+                            req["tool_name"], req["input"]
+                        ))
+                        .await?;
+                let response = if allow {
+                    json!({"behavior":"allow","updatedInput":req["input"]})
+                } else {
+                    json!({"behavior":"deny","message":"Not authorized"})
+                };
+                process.send(json!({"type":"control_response","response":{"subtype":"success","request_id":v["request_id"],"response":response}})).await?;
+            }
+            _ => (),
+        }
+    }
+}
+
+async fn codex(turn: &Turn, mut cmd: Command, server: Value, input: &str) -> Result<Output> {
+    cmd.arg("app-server").arg("--stdio");
+    let mut process = Process::start(&mut cmd)?;
+    process.request(1,"initialize",json!({"clientInfo":{"name":"ryn","version":env!("CARGO_PKG_VERSION")},"capabilities":{}})).await?;
+    process
+        .send(json!({"jsonrpc":"2.0","method":"initialized"}))
+        .await?;
+    let mut params = json!({"cwd":turn.folder,"config":{"mcp_servers":{"ryn":server}},"approvalsReviewer":"user","approvalPolicy":"on-request"});
+    if turn.main {
+        params["sandbox"] = "read-only".into()
+    }
+    if !turn.instructions.is_empty() {
+        params["developerInstructions"] = turn.instructions.clone().into()
+    }
+    if !turn.agent.options.model.is_empty() {
+        params["model"] = turn.agent.options.model.clone().into()
+    }
+    let method = if turn.remote.is_empty() {
+        "thread/start"
+    } else {
+        params["threadId"] = turn.remote.clone().into();
+        "thread/resume"
+    };
+    let start = process.request(2, method, params).await?;
+    let id = start["thread"]["id"]
+        .as_str()
+        .ok_or("Codex did not provide a thread ID.")?;
+    let mut out = Output {
+        remote: id.into(),
+        ..Default::default()
+    };
+    process
+        .send(rpc(
+            3,
+            "turn/start",
+            json!({"threadId":id,"input":[{"type":"text","text":input}]}),
+        ))
+        .await?;
+    loop {
+        let v = process.read().await?;
+        if v["id"] == 3 && v.get("error").is_some() {
+            return Err(format!("Codex failed ({})", v["error"]));
+        }
+        let p = &v["params"];
+        let method = v["method"].as_str().unwrap_or_default();
+        match method {
+            "item/agentMessage/delta" => {
+                if let Some(s) = p["delta"].as_str() {
+                    turn.events.send(Event::Delta(s.into())).await?
+                }
+            }
+            "item/completed" if p["item"]["type"] == "agentMessage" => {
+                if let Some(s) = p["item"]["text"].as_str() {
+                    out.text = s.into()
+                }
+            }
+            "thread/tokenUsage/updated" => {
+                out.tokens = p["tokenUsage"]["last"]["totalTokens"].as_u64().unwrap_or(0)
+            }
+            "turn/completed" => {
+                if p["turn"]["status"] != "completed" || out.text.is_empty() {
+                    return Err(format!(
+                        "Codex turn {} ({})",
+                        p["turn"]["status"], p["turn"]["error"]
+                    ));
+                }
+                return Ok(out);
+            }
+            "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => {
+                let allow = turn
+                    .events
+                    .approve(format!("Allow Codex {method}?\n{p}"))
+                    .await?;
+                process.send(json!({"jsonrpc":"2.0","id":v["id"],"result":{"decision":if allow{"accept"}else{"decline"}}})).await?;
+            }
+            "item/permissions/requestApproval" => {
+                let allow = turn
+                    .events
+                    .approve(format!("Grant these permissions for one turn?\n{p}"))
+                    .await?;
+                let permissions = if allow {
+                    p["permissions"].clone()
+                } else {
+                    json!({})
+                };
+                process.send(json!({"jsonrpc":"2.0","id":v["id"],"result":{"scope":"turn","permissions":permissions}})).await?;
+            }
+            _ if v.get("id").is_some() && !method.is_empty() => {
+                let error = json!({"code":-32601,"message":"Unsupported request"});
+                process
+                    .send(json!({"jsonrpc":"2.0","id":v["id"],"error":error}))
+                    .await?;
+            }
+            _ => (),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        profile::{Agent, Config},
+        runtime::{Events, run},
+    };
+
+    fn fixture(kind: Profile, script: &str) -> Output {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("agent");
+        std::fs::write(&path, script).unwrap();
+        let mut agent = Agent::from(kind);
+        agent.custom = Some(Config {
+            executable: "/bin/sh".into(),
+            arguments: shell_words::quote(path.to_str().unwrap()).into_owned(),
+            ..Default::default()
+        });
+        let (tx, rx) = async_channel::bounded(4);
+        let turn = Turn {
+            agent,
+            main: true,
+            events: Events(tx),
+            folder: temp.path().into(),
+            workspace: Default::default(),
+            instructions: "fixture instructions".into(),
+            message: "hello".into(),
+            history: vec![],
+            tools: vec![],
+            remote: "prior".into(),
+        };
+        run(async {
+            let listener = tokio::spawn(async move {
+                while let Ok(event) = rx.recv().await {
+                    if let Event::Approval(_, reply) = event {
+                        reply.send(false).unwrap();
+                    }
+                }
+            });
+            let result = complete(turn).await;
+            listener.await.unwrap();
+            result
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn codex_resumes_and_relays_approval_decisions() {
+        let out = fixture(
+            Profile::Codex,
+            r#"
+            set -eu
+            test "$1" = app-server
+            read -r init
+            echo '{"id":1,"result":{}}'
+            read -r initialized
+            read -r start
+            case "$start" in *thread/resume*'fixture instructions'*prior*) ;; *) exit 2;; esac
+            echo '{"id":2,"result":{"thread":{"id":"prior"}}}'
+            read -r input
+            echo '{"id":42,"method":"item/commandExecution/requestApproval","params":{"command":"test"}}'
+            read -r reply
+            case "$reply" in *decline*) ;; *) exit 3;; esac
+            echo '{"method":"item/completed","params":{"item":{"type":"agentMessage","text":"finished"}}}'
+            echo '{"method":"turn/completed","params":{"turn":{"status":"completed"}}}'
+        "#,
+        );
+        assert_eq!(out.remote, "prior");
+        assert_eq!(out.text, "finished");
+    }
+
+    #[test]
+    fn claude_keeps_session_and_replies_to_control_requests() {
+        let out = fixture(
+            Profile::Claude,
+            r#"
+            set -eu
+            case "$*" in *--append-system-prompt*'fixture instructions'*'--resume prior'*--mcp-config*) ;; *) exit 2;; esac
+            read -r input
+            echo '{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Write"}}'
+            read -r reply
+            case "$reply" in *deny*) ;; *) exit 3;; esac
+            echo '{"type":"result","result":"done","is_error":false,"session_id":"prior","usage":{"input_tokens":20,"output_tokens":2}}'
+        "#,
+        );
+        assert_eq!(out.tokens, 22);
+        assert_eq!(out.text, "done");
+    }
+}

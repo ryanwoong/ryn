@@ -81,6 +81,9 @@ impl App {
     }
 
     fn recording(&self, id: &str) -> bool {
+        if self.chats.borrow().contains_key(id) {
+            return true;
+        }
         self.sessions.borrow().iter().any(|session| {
             session
                 .recorder
@@ -108,6 +111,19 @@ impl App {
             0,
         );
         let id = chat.id.clone();
+        if History::open(&self.data)
+            .and_then(|h| h.binding(&id))
+            .is_ok_and(|b| b.is_some())
+        {
+            let resume = button("history-action", &gtk::Label::new(Some("Open chat")));
+            resume.connect_clicked(
+                clone!(@weak app, @strong id => move |_| match app.restore(&id) {
+                    Ok(c) => app.focus_chat(&c),
+                    Err(e) => app.error(&e),
+                }),
+            );
+            header.add(&resume);
+        }
         let delete = button("history-action", &gtk::Label::new(Some("Delete copy")));
         if self.recording(&id) {
             delete.set_sensitive(false);
