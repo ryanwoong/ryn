@@ -95,6 +95,9 @@ pub struct View {
     pub landing: Landing,
     pub go_home: Button,
     pub history: Button,
+    pub orchestrator: Button,
+    pub main_setup: Box,
+    pub setup_profile: Button,
     pub archive: Box,
     pub pages: gtk::Stack,
     pub composer: Box,
@@ -227,6 +230,8 @@ impl View {
         let landing = Landing::new();
         let go_home = nav(Home, "Home", "Ctrl ⇧ H");
         sidebar.add(&go_home);
+        let orchestrator = nav(Mark, "Orchestrator", "");
+        sidebar.add(&orchestrator);
         let history = nav(History, "Chat history", "Ctrl ⇧ Y");
         sidebar.add(&history);
         sidebar.add(&new_chat);
@@ -250,6 +255,25 @@ impl View {
         let pages = transitions::stack();
         pages.set_homogeneous(false);
         pages.add(&landing.page);
+        let main_setup = Box::new(Vertical, 0);
+        main_setup.set_halign(Align::Center);
+        main_setup.set_valign(Align::Center);
+        main_setup.add(&icon(Mark, 64));
+        let title = label("Your main chat", "heading");
+        title.set_halign(Align::Center);
+        main_setup.add(&title);
+        let intro = label(
+            "Use a Codex, Claude or Ryn Native profile to chat across projects.",
+            "subtitle",
+        );
+        intro.set_line_wrap(true);
+        intro.set_justify(gtk::Justification::Center);
+        intro.set_max_width_chars(44);
+        main_setup.add(&intro);
+        let setup_profile = styled(styled(Button::new(), "start"), "add");
+        setup_profile.set_halign(Align::Center);
+        main_setup.add(&setup_profile);
+        pages.add(&main_setup);
         let archive = styled(Box::new(Vertical, 16), "archive");
         pages.add(&archive);
         let composer = styled(Box::new(Vertical, 0), "composer");
@@ -294,6 +318,9 @@ impl View {
             landing,
             go_home,
             history,
+            orchestrator,
+            main_setup,
+            setup_profile,
             archive,
             sessions_title,
             project_crumb,

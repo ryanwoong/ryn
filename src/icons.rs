@@ -18,6 +18,9 @@ pub enum Icon {
     Shell,
     Panel,
     Arrow,
+    Send,
+    Stop,
+    Tasks,
     Home,
     History,
     Database,
@@ -151,6 +154,23 @@ fn paint(shape: Icon, c: &Context, size: i32) {
                 line(7., 10., 10., 13.);
                 c.line_to(7., 16.);
                 line(13., 16., 16., 16.);
+            }
+        }
+        Send => {
+            c.set_line_width(2.3);
+            line(12., 20., 12., 4.);
+            line(5., 11., 12., 4.);
+            c.line_to(19., 11.);
+        }
+        Stop => {
+            c.rectangle(6., 6., 12., 12.);
+            c.fill_preserve().unwrap();
+        }
+        Tasks => {
+            for y in [7., 16.] {
+                line(3., y, 5., y + 2.);
+                c.line_to(9., y - 2.);
+                line(13., y, 21., y);
             }
         }
         Arrow => {

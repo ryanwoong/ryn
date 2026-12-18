@@ -126,7 +126,17 @@ pub fn catalog(w: &Workspace, a: &Agent, main: bool, memory: bool) -> Vec<Value>
     out
 }
 
-use std::path::Path;
+use crate::{
+    App,
+    chats::Chat,
+    history::History,
+    workspace::{MAIN, Result, uuid},
+};
+use gtk::prelude::*;
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 fn file_tool(root: &Path, path: &str, content: Option<&str>) -> std::io::Result<Value> {
     use rustix::fs::{Dir, Mode, OFlags, ResolveFlags, openat2};
@@ -174,6 +184,213 @@ fn file_tool(root: &Path, path: &str, content: Option<&str>) -> std::io::Result<
         let mut data = Vec::new();
         f.take(12000).read_to_end(&mut data)?;
         Ok(json!(String::from_utf8_lossy(&data)))
+    }
+}
+impl App {
+    pub fn authorize(&self, c: &Chat, text: &str) -> bool {
+        let dialog = gtk::Dialog::with_buttons(
+            Some("Review agent request"),
+            Some(&self.ui.window),
+            gtk::DialogFlags::MODAL,
+            &[
+                ("Deny", gtk::ResponseType::Cancel),
+                ("Allow once", gtk::ResponseType::Accept),
+            ],
+        );
+        dialog.set_default_size(600, 420);
+        dialog.set_default_response(gtk::ResponseType::Cancel);
+        let area = dialog.content_area();
+        area.add(&gtk::Label::new(Some(&format!(
+            "{}  ·  {}",
+            c.agent.name,
+            c.scope()
+        ))));
+        let view = gtk::TextView::new();
+        view.set_editable(false);
+        view.set_wrap_mode(gtk::WrapMode::WordChar);
+        view.buffer().unwrap().set_text(&text.replace('\0', "�"));
+        let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        scroll.add(&view);
+        area.pack_start(&scroll, true, true, 0);
+        dialog.show_all();
+        let ok = dialog.run() == gtk::ResponseType::Accept;
+        dialog.close();
+        ok
+    }
+    fn project_visible(&self, w: &Workspace, p: &Path) -> bool {
+        self.registered(p) && !w.project(p).private
+    }
+    pub fn visible_tasks(&self, db: &History, w: &Workspace) -> Result<Vec<Vec<String>>> {
+        let mut rows = db.tasks()?;
+        rows.retain(|r| self.project_visible(w, Path::new(&r[1])));
+        for r in &mut rows {
+            if r[3] == "Working" && !self.chats.borrow().get(&r[0]).is_some_and(|c| c.busy()) {
+                r[3] = "Interrupted".into()
+            }
+        }
+        Ok(rows)
+    }
+    pub fn execute_tool(self: &Rc<Self>, c: &Chat, full: &str, args: &Value) -> Result<Value> {
+        let w = Workspace::load(&self.config)?;
+        if !self.agents.borrow().iter().any(|a| {
+            let mut current = a.clone();
+            current.options.model = c.agent.options.model.clone();
+            current == c.agent
+        }) {
+            return Err("Profile changed during this turn.".into());
+        }
+        let main = c.id == MAIN;
+        if c.folder.as_ref().is_some_and(|p| !self.registered(p)) {
+            return Err("Unregistered project.".into());
+        }
+        let name = full.strip_prefix("ryn_").ok_or("Unknown tool")?;
+        let memory = w.memory_for(&c.agent, c.folder.as_deref());
+        let tool = catalog(&w, &c.agent, main, memory)
+            .into_iter()
+            .find(|v| v["name"] == full)
+            .ok_or("Unavailable tool.")?;
+        let schema = &tool["inputSchema"];
+        if !args.as_object().is_some_and(|map| {
+            map.iter().all(|(k, v)| {
+                v.as_str().is_some_and(|s| !s.contains('\0'))
+                    && schema["properties"].get(k).is_some()
+            })
+        }) {
+            return Err("Invalid arguments.".into());
+        }
+        let get = |k: &str| args[k].as_str().unwrap_or_default();
+        for field in schema["required"].as_array().unwrap() {
+            let key = field.as_str().unwrap();
+            if !args[key].is_string() || key != "content" && get(key).trim().is_empty() {
+                return Err(format!("Missing {key}"));
+            }
+        }
+        let check = |action: &str| match policy(&w, &c.agent, main, action) {
+            Policy::Allow => Ok(()),
+            Policy::Ask if self.authorize(c, &format!("{action}\n{args:#}")) => Ok(()),
+            _ => Err("Permission denied.".to_owned()),
+        };
+        let db = History::open(&self.data)?;
+        let id = if get("chat").is_empty() {
+            &c.id
+        } else {
+            get("chat")
+        };
+        if id != c.id {
+            if !main {
+                return Err("Cannot access another chat.".into());
+            }
+            let row=db.0.query("SELECT project_path,coalesce(delegated,0) FROM chats LEFT JOIN ryn_runs ON chat=id WHERE id=?",&[id])?.pop().ok_or("Unknown chat.")?;
+            if !self.project_visible(&w, Path::new(&row[0])) {
+                return Err("Project unavailable.".into());
+            }
+            if row[1] != "1" {
+                check("unrelated")?
+            }
+        }
+        check(name)?;
+        let scope = c.scope();
+        match name {
+            "projects" => {
+                let agents = self.agents.borrow();
+                let mut projects = vec![];
+                for (path, _) in self.project_links.borrow().iter() {
+                    let p = w.project(path);
+                    if p.private {
+                        continue;
+                    }
+                    let default = w.resolve(&agents, Some(path), "", "").ok();
+                    let profiles = agents.iter()
+                        .filter(|a| a.kind != crate::Profile::Custom && (p.allowed.is_empty() || p.allowed.contains(&a.id)))
+                        .map(|a|json!({"name":a.name,"harness":a.kind.name(),"model":a.options.model}))
+                        .collect::<Vec<_>>();
+                    projects.push(json!({
+                        "project":path,
+                        "default":default.map(|a|json!({"profile":a.name,"model":a.options.model})),
+                        "profiles":profiles
+                    }));
+                }
+                Ok(json!(projects))
+            }
+            "create_chat" => {
+                let path = PathBuf::from(get("project"));
+                if !self.project_visible(&w, &path) {
+                    return Err("Choose a registered, accessible project.".into());
+                }
+                let agent = w.resolve(
+                    &self.agents.borrow(),
+                    Some(&path),
+                    get("profile"),
+                    get("model"),
+                )?;
+                let chat = self.managed(&uuid(), Some(path), agent, true)?;
+                if let Err(e) = self.ask(&chat, get("message").into()) {
+                    self.dismiss_chat(&chat);
+                    return Err(e);
+                }
+                Ok(json!({"chat":chat.id,"profile":chat.agent.name,"state":"Working"}))
+            }
+            "chats" => Ok(json!(self.visible_tasks(&db, &w)?)),
+            "unrelated" => {
+                let rows = db.0.query(
+                    "SELECT id,project_path,profile FROM chats LEFT JOIN ryn_runs ON chat=id
+                     WHERE coalesce(delegated,0)=0 ORDER BY updated_at DESC LIMIT 50",
+                    &[],
+                )?;
+                let visible = rows
+                    .into_iter()
+                    .filter(|r| self.project_visible(&w, Path::new(&r[1])))
+                    .collect::<Vec<_>>();
+                Ok(json!(visible))
+            }
+            "read_chat" => {
+                let messages = db
+                    .recent(id, i64::MAX, 10)?
+                    .into_iter()
+                    .map(|m| json!({"role":m.role,"text":crate::memory::clip(&m.text,2000)}))
+                    .collect::<Vec<_>>();
+                Ok(json!(messages))
+            }
+            "send" | "stop" => {
+                if id == MAIN {
+                    return Err("Cannot target the orchestrator.".into());
+                }
+                let chat = self.restore(id)?;
+                if name == "send" {
+                    self.ask(&chat, get("message").into())?
+                } else if chat.busy() {
+                    chat.cancel_turn()
+                } else {
+                    return Err("Chat is already idle.".into());
+                }
+                Ok(json!("Requested"))
+            }
+            "history" => db.search(id, get("query")),
+            "recall" => {
+                let notes=db.0.query(
+                    "SELECT id,scope,substr(body,1,1200) FROM notes WHERE enabled AND (scope='' OR scope=?1)
+                    AND (origin!='Summary' OR source=?2) AND instr(lower(body),lower(?3))
+                    ORDER BY pinned DESC,id DESC LIMIT 10", &[&scope,&c.id,get("query")])?;
+                Ok(json!(notes))
+            }
+            "remember" => {
+                db.add_note(&scope, get("text"), &c.id, "Agent")?;
+                Ok(json!("Saved"))
+            }
+            "forget" => {
+                let removed=db.0.query(
+                    "DELETE FROM notes WHERE scope=? AND id=? AND origin='Agent' AND NOT pinned RETURNING id",
+                    &[&scope,get("id")])?;
+                Ok(json!({"removed":!removed.is_empty()}))
+            }
+            "files" | "write" => file_tool(
+                c.folder.as_ref().ok_or("Project required.")?,
+                get("path"),
+                (name == "write").then(|| get("content")),
+            )
+            .map_err(|e| e.to_string()),
+            _ => Err("Unknown tool.".into()),
+        }
     }
 }
 

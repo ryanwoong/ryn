@@ -649,3 +649,94 @@ window.ryn decoration {
 .ryn .settings scrollbar slider:hover {
   background: alpha(@ryn_muted, 0.65);
 }
+
+.ryn .transcript,
+.ryn .transcript text {
+  background: @ryn_canvas;
+  color: @ryn_text;
+  font-size: 15px;
+}
+
+.ryn .chat-page {
+  padding: 16px 26px 24px;
+}
+.ryn .chat-toolbar {
+  border-bottom: 1px solid @ryn_divider;
+  padding-bottom: 14px;
+}
+.ryn .chat-profile,
+.ryn .chat-control {
+  padding: 0 12px;
+  min-height: 34px;
+  font-size: 13px;
+  font-weight: 600;
+  border: 1px solid @ryn_card_border;
+  border-radius: 10px;
+  background: @ryn_card;
+}
+.ryn .chat-profile {
+  background: @ryn_sidebar;
+}
+.ryn .chat-profile:hover,
+.ryn .chat-control:hover {
+  border-color: @ryn_card_edge;
+  background: @ryn_hover;
+}
+.ryn .chat-control:hover .glyph,
+.ryn .chat-profile:hover .glyph {
+  color: @ryn_link;
+}
+.ryn .chat-composer {
+  padding: 4px;
+  background: @ryn_card;
+  border: 1px solid @ryn_card_border;
+  border-radius: 16px;
+  box-shadow: 0 2px 9px alpha(@ryn_shadow, 0.12);
+}
+.ryn .chat-composer.selected {
+  border-color: @ryn_selection_edge;
+  box-shadow: 0 0 0 3px alpha(@ryn_primary, 0.09);
+}
+.ryn .chat-placeholder {
+  color: @ryn_hint;
+}
+.ryn .chat-footer {
+  padding: 0 6px 6px 12px;
+}
+.ryn .chat-key,
+.ryn .chat-hint {
+  color: @ryn_muted;
+  font-size: 12px;
+}
+.ryn .chat-key {
+  background: @ryn_sidebar;
+  border: 1px solid @ryn_card_border;
+  border-radius: 5px;
+  padding: 2px 5px;
+  font-size: 11px;
+  font-weight: 500;
+}
+.ryn .chat-footer .start,
+.ryn .chat-stop {
+  min-width: 88px;
+  min-height: 36px;
+  font-size: 14px;
+  font-weight: 600;
+  border-radius: 10px;
+}
+.ryn .chat-footer .start .glyph {
+  color: @ryn_primary_text;
+}
+.ryn .chat-footer .start:disabled {
+  opacity: 0.6;
+}
+.ryn .chat-stop,
+.ryn .chat-stop .glyph {
+  color: @ryn_danger;
+}
+.ryn .chat-stop {
+  background: alpha(@ryn_danger, 0.1);
+}
+.ryn .chat-stop:hover {
+  background: alpha(@ryn_danger, 0.18);
+}
