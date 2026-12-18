@@ -1,0 +1,466 @@
+use crate::{
+    history::{Chat, History, Message},
+    profile::{Agent, Launch, Profile},
+    sqlite::Connection,
+};
+use gtk::glib;
+use serde_json::Value;
+use std::{
+    ffi::OsStr,
+    fs,
+    io::{BufRead, BufReader, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    thread,
+    time::Duration,
+};
+
+enum Source {
+    Claude {
+        projects: PathBuf,
+        file: Option<PathBuf>,
+    },
+    Codex {
+        home: PathBuf,
+    },
+}
+
+pub struct Capture {
+    chat: Chat,
+    source: Source,
+    cursor: i64,
+}
+
+impl Capture {
+    pub fn prepare(profile: &Agent, folder: &Path, launch: &mut Launch) -> Option<Self> {
+        let id = glib::uuid_string_random().to_string();
+        let mut native_id = String::new();
+        let home = |var: &str, default: &str| {
+            launch
+                .environment
+                .get(OsStr::new(var))
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    launch
+                        .environment
+                        .get(OsStr::new("HOME"))
+                        .map(PathBuf::from)
+                        .unwrap_or_else(glib::home_dir)
+                        .join(default)
+                })
+        };
+        let source = match profile.kind {
+            Profile::Shell | Profile::Custom => return None,
+            Profile::Claude => {
+                native_id = id.clone();
+                launch
+                    .argv
+                    .extend(["--session-id".into(), id.clone().into()]);
+                Source::Claude {
+                    projects: home("CLAUDE_CONFIG_DIR", ".claude").join("projects"),
+                    file: None,
+                }
+            }
+            Profile::Codex => {
+                // The private TUI process owns its thread lock even with multiple chats in one folder.
+                launch.argv.push("--no-daemon".into());
+                Source::Codex {
+                    home: home("CODEX_HOME", ".codex"),
+                }
+            }
+        };
+        Some(Self {
+            chat: Chat {
+                id,
+                folder: folder.to_string_lossy().into_owned(),
+                profile: profile.name.clone(),
+                native_id,
+            },
+            source,
+            cursor: -1,
+        })
+    }
+
+    fn sync(&mut self, history: &History, pid: i32) -> Result<bool, String> {
+        let (next, messages) = match &mut self.source {
+            Source::Codex { home } => {
+                if self.chat.native_id.is_empty() {
+                    let Some(id) = codex_thread(home, pid)? else {
+                        return Ok(false);
+                    };
+                    self.chat.native_id = id;
+                }
+                codex_batch(home, &self.chat.native_id, self.cursor)?
+            }
+            Source::Claude { projects, file } => {
+                if file.is_none() {
+                    *file = claude_file(projects, &self.chat.native_id)?;
+                }
+                let Some(path) = file else { return Ok(false) };
+                claude_batch(path, &self.chat.native_id, self.cursor.max(0))?
+            }
+        };
+        history.store(&self.chat, &messages)?;
+        self.cursor = next;
+        Ok(!messages.is_empty())
+    }
+}
+
+fn codex_thread(home: &Path, pid: i32) -> Result<Option<String>, String> {
+    let locks = home.join("thread-writer-locks");
+    let locks = locks.canonicalize().unwrap_or(locks);
+    let fds = fs::read_dir(format!("/proc/{pid}/fd")).map_err(|e| e.to_string())?;
+    let mut candidates = fds
+        .flatten()
+        .filter_map(|entry| fs::read_link(entry.path()).ok())
+        .filter(|path| {
+            path.parent() == Some(&locks) && path.extension() == Some(OsStr::new("lock"))
+        })
+        .filter_map(|path| path.file_stem()?.to_str().map(String::from))
+        .filter(|id| glib::uuid_string_is_valid(id));
+    let first = candidates.next();
+    if candidates.next().is_some() {
+        return Err("Ambiguous Codex thread".into());
+    }
+    Ok(first)
+}
+
+fn codex_batch(home: &Path, id: &str, cursor: i64) -> Result<(i64, Vec<Message>), String> {
+    let path = home.join("thread_history_1.sqlite");
+    if !path.exists() {
+        return Ok((cursor, Vec::new()));
+    }
+    let db = Connection::open(&path, true)?;
+    let rows = db.query(
+        "SELECT updated_at_ordinal,rollout_ordinal,item_json FROM thread_items
+        WHERE thread_id=? AND updated_at_ordinal>? AND item_type IN ('userMessage','agentMessage')
+        ORDER BY updated_at_ordinal",
+        &[id, &cursor.to_string()],
+    )?;
+    let mut next = cursor;
+    let mut messages = Vec::new();
+    for row in rows {
+        next = row[0].parse().map_err(|_| "Invalid Codex update number")?;
+        let position = row[1].parse().map_err(|_| "Invalid Codex message number")?;
+        let item: Value = serde_json::from_str(&row[2]).map_err(|_| "Invalid Codex message")?;
+        let (role, body) = match item["type"].as_str() {
+            Some("userMessage") => ("user", &item["content"]),
+            Some("agentMessage") => ("assistant", &item["text"]),
+            _ => continue,
+        };
+        if let Some(text) = message_text(body) {
+            messages.push(Message {
+                position,
+                role: role.into(),
+                text,
+            });
+        }
+    }
+    Ok((next, messages))
+}
+
+fn claude_file(projects: &Path, id: &str) -> Result<Option<PathBuf>, String> {
+    let dirs = match fs::read_dir(projects) {
+        Ok(dirs) => dirs,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    let filename = format!("{id}.jsonl");
+    Ok(dirs
+        .flatten()
+        .map(|dir| dir.path().join(&filename))
+        .find(|path| path.is_file()))
+}
+
+fn claude_batch(path: &Path, id: &str, cursor: i64) -> Result<(i64, Vec<Message>), String> {
+    let mut reader = BufReader::new(fs::File::open(path).map_err(|e| e.to_string())?);
+    reader
+        .seek(SeekFrom::Start(cursor as u64))
+        .map_err(|e| e.to_string())?;
+    let mut next = cursor;
+    let mut messages = Vec::new();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let n = reader
+            .read_until(b'\n', &mut line)
+            .map_err(|e| e.to_string())?;
+        // Claude may still be writing the final record. Retry it from its initial byte.
+        if n == 0 || !line.ends_with(b"\n") {
+            break;
+        }
+        let position = next;
+        next += n as i64;
+        let Ok(item) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        if item["sessionId"] != id
+            || ["isMeta", "isSidechain", "isCompactSummary"]
+                .iter()
+                .any(|key| item[*key] == true)
+        {
+            continue;
+        }
+        let Some(role @ ("user" | "assistant")) = item["type"].as_str() else {
+            continue;
+        };
+        if item["message"]["role"] != role {
+            continue;
+        }
+        if let Some(text) = message_text(&item["message"]["content"]) {
+            messages.push(Message {
+                position,
+                role: role.into(),
+                text,
+            });
+        }
+    }
+    Ok((next, messages))
+}
+
+fn message_text(value: &Value) -> Option<String> {
+    let text = match value {
+        Value::String(s) => s.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter(|part| part["type"] == "text")
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    (!text.trim().is_empty()).then(|| text.replace('\0', "�"))
+}
+
+pub struct Recorder {
+    pub id: String,
+    pub control: Sender<Option<i32>>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl Recorder {
+    pub fn is_recording(&self) -> bool {
+        self.worker
+            .as_ref()
+            .is_some_and(|worker| !worker.is_finished())
+    }
+
+    pub fn start(mut capture: Capture, data: PathBuf) -> (Self, Receiver<String>) {
+        let id = capture.chat.id.clone();
+        let (control, rx) = mpsc::channel();
+        let (status, updates) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let Ok(Some(pid)) = rx.recv() else { return };
+            let history = match History::open(&data) {
+                Ok(history) => history,
+                Err(e) => {
+                    let _ = status.send(format!("History unavailable ({e})"));
+                    return;
+                }
+            };
+            let mut finished = false;
+            let mut saved = false;
+            let mut ticks = 0;
+            let mut previous = String::new();
+            loop {
+                let text = match capture.sync(&history, pid) {
+                    Ok(changed) => {
+                        saved |= changed;
+                        if saved {
+                            "Saved to chat history".to_string()
+                        } else if finished {
+                            "No messages saved".into()
+                        } else if ticks > 12 && capture.chat.native_id.is_empty() {
+                            "Waiting for a Codex thread".into()
+                        } else {
+                            "Waiting for messages".into()
+                        }
+                    }
+                    Err(e) => format!("History unavailable ({e})"),
+                };
+                if text != previous {
+                    let _ = status.send(text.clone());
+                    previous = text;
+                }
+                if finished {
+                    break;
+                }
+                ticks += 1;
+                let delay = if capture.chat.native_id.is_empty() {
+                    200
+                } else {
+                    1000
+                };
+                finished = !matches!(
+                    rx.recv_timeout(Duration::from_millis(delay)),
+                    Err(RecvTimeoutError::Timeout)
+                );
+            }
+        });
+        (
+            Self {
+                id,
+                control,
+                worker: Some(worker),
+            },
+            updates,
+        )
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        let _ = self.control.send(None);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::{fs::File, io::Write, os::unix::fs::PermissionsExt};
+
+    fn launch(root: &Path) -> Launch {
+        Launch {
+            argv: vec!["agent".into()],
+            environment: [
+                ("CLAUDE_CONFIG_DIR".into(), root.into()),
+                ("CODEX_HOME".into(), root.into()),
+            ]
+            .into(),
+        }
+    }
+
+    #[test]
+    fn claude_keeps_only_conversation_text_and_survives_source_removal() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let data = root.join("data");
+        let mut launch = launch(root);
+        let mut capture = Capture::prepare(&Profile::Claude.into(), root, &mut launch).unwrap();
+        let id = capture.chat.id.clone();
+        assert_eq!(launch.argv, ["agent", "--session-id", &id]);
+        let db = History::open(&data).unwrap();
+        assert!(!capture.sync(&db, 0).unwrap());
+        assert!(db.list().unwrap().is_empty());
+        let folder = root.join("projects/demo");
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(format!("{id}.jsonl"));
+        let mut file = File::create(&path).unwrap();
+        let prompt = "What's the plan?\n日本語";
+        let user = json!({"type":"user","sessionId":id,"message":{"role":"user","content":prompt}});
+        for flag in ["isMeta", "isSidechain", "isCompactSummary"] {
+            let mut hidden = user.clone();
+            hidden[flag] = json!(true);
+            writeln!(file, "{hidden}").unwrap();
+        }
+        let mut other = user.clone();
+        other["sessionId"] = json!("unrelated");
+        writeln!(file, "{other}\n{user}").unwrap();
+        let tools = json!({"type":"user","sessionId":id,"message":{"role":"user","content":[{"type":"tool_result","content":"private"}]}});
+        writeln!(file, "{tools}").unwrap();
+        let agent = json!({"type":"assistant","sessionId":id,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"private"},{"type":"text","text":"First"},{"type":"text","text":"Second"}]}});
+        write!(file, "{agent}").unwrap();
+        assert!(capture.sync(&db, 0).unwrap());
+        assert_eq!(db.read(&id).unwrap().len(), 1);
+        writeln!(file).unwrap();
+        assert!(capture.sync(&db, 0).unwrap());
+        assert!(!capture.sync(&db, 0).unwrap());
+        drop(db);
+        fs::remove_file(path).unwrap();
+        assert_eq!(
+            data.join("ryn.db").metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let db = History::open(&data).unwrap();
+        let chats = db.list().unwrap();
+        assert_eq!(chats.len(), 1);
+        assert_eq!(chats[0].profile, "Claude");
+        assert_eq!(chats[0].title, "What's the plan? 日本語");
+        let saved = db.read(&id).unwrap();
+        assert_eq!(saved.len(), 2);
+        assert_eq!(saved[0].text, prompt);
+        assert_eq!(saved[1].role, "assistant");
+        assert_eq!(saved[1].text, "First\nSecond");
+    }
+
+    #[test]
+    fn codex_uses_only_the_owned_thread_and_updates_in_place() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut launch = launch(root);
+        let mut capture = Capture::prepare(&Profile::Codex.into(), root, &mut launch).unwrap();
+        let pid = std::process::id() as i32;
+        let history = History::open(&root.join("data")).unwrap();
+        let locks = root.join("thread-writer-locks");
+        fs::create_dir(&locks).unwrap();
+        let id = glib::uuid_string_random().to_string();
+        let other = glib::uuid_string_random().to_string();
+        let _owned = File::create(locks.join(format!("{id}.lock"))).unwrap();
+        let extra = File::create(locks.join(format!("{other}.lock"))).unwrap();
+        assert!(capture.sync(&history, pid).is_err());
+        drop(extra);
+        let path = root.join("thread_history_1.sqlite");
+        File::create(&path).unwrap();
+        let native = Connection::open(&path, false).unwrap();
+        native.query("CREATE TABLE thread_items(thread_id TEXT,updated_at_ordinal INTEGER,rollout_ordinal INTEGER,item_type TEXT,item_json TEXT)", &[]).unwrap();
+        let add = |thread: &str, ordinal: &str, item: Value| {
+            native
+                .query(
+                    "INSERT INTO thread_items VALUES (?, ?, ?, ?, ?)",
+                    &[
+                        thread,
+                        ordinal,
+                        ordinal,
+                        item["type"].as_str().unwrap(),
+                        &item.to_string(),
+                    ],
+                )
+                .unwrap();
+        };
+        add(&other, "1", json!({"type":"agentMessage","text":"private"}));
+        add(
+            &id,
+            "1",
+            json!({"type":"userMessage","content":[{"type":"text","text":"hello"}]}),
+        );
+        add(
+            &id,
+            "2",
+            json!({"type":"commandExecution","text":"private"}),
+        );
+        add(&id, "3", json!({"type":"agentMessage","text":"partial"}));
+        assert!(capture.sync(&history, pid).unwrap());
+        assert_eq!(capture.chat.native_id, id);
+        native
+            .query(
+                "UPDATE thread_items SET updated_at_ordinal=4,item_json=? WHERE rollout_ordinal=3",
+                &[&json!({"type":"agentMessage","text":"complete"}).to_string()],
+            )
+            .unwrap();
+        assert!(capture.sync(&history, pid).unwrap());
+        assert!(!capture.sync(&history, pid).unwrap());
+        let chat = &capture.chat.id;
+        let messages = history.read(chat).unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].text, "hello");
+        assert_eq!(messages[1].text, "complete");
+        history.delete(chat).unwrap();
+        assert!(history.list().unwrap().is_empty());
+        assert!(history.read(chat).unwrap().is_empty());
+        assert_eq!(codex_batch(root, &id, -1).unwrap().1, messages);
+    }
+
+    #[test]
+    fn local_terminal_has_no_recorder() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut launch = launch(root);
+        assert!(Capture::prepare(&Profile::Shell.into(), root, &mut launch).is_none());
+        assert!(Capture::prepare(&Profile::Custom.into(), root, &mut launch).is_none());
+        assert_eq!(launch.argv, ["agent"]);
+    }
+}
