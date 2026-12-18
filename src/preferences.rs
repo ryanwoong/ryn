@@ -1,4 +1,6 @@
+mod bridge;
 mod records;
+pub use bridge::BridgePanel;
 
 use crate::{
     App,
@@ -554,7 +556,9 @@ impl App {
 
     pub fn settings_page(self: &Rc<Self>, section: Section, target: &str) {
         let panel = self.settings_panel(section);
-        panel.current.set(section);
+        if panel.current.replace(section) == Servers {
+            self.ui.settings.bridge.detach();
+        }
         if let Some((_, link)) = panel.links.iter().find(|(s, _)| *s == section) {
             link.set_active(true);
         }

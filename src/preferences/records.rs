@@ -133,6 +133,10 @@ impl App {
                 );
             }
         } else if page == Servers {
+            self.ui
+                .settings
+                .bridge
+                .add_to(form, w, &self.agents.borrow());
             let external = styled(Box::new(Horizontal, 10), "external-servers");
             external.pack_start(&label("External servers", "profile-name"), true, true, 0);
             external.add(&add);

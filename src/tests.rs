@@ -25,6 +25,15 @@ fn find_widget<T: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Option<T> {
         .find_map(find_widget::<T>)
 }
 
+fn has_label(widget: &gtk::Widget, text: &str) -> bool {
+    widget
+        .downcast_ref::<gtk::Label>()
+        .is_some_and(|label| label.text() == text)
+        || widget
+            .downcast_ref::<gtk::Container>()
+            .is_some_and(|c| c.children().iter().any(|child| has_label(child, text)))
+}
+
 fn click_label(widget: &gtk::Widget, text: &str) -> bool {
     if let Some(button) = widget.downcast_ref::<gtk::Button>()
         && find_widget::<gtk::Label>(widget).is_some_and(|label| label.text() == text)
@@ -410,6 +419,29 @@ fn settings_records(app: &Rc<App>) {
     wait_for(|| !edit.is_visible());
 
     assert!(click_label(page, "MCP servers"));
+    assert!(has_label(page, "Ryn bridge"));
+    assert!(has_label(page, "Test bridge"));
+    assert!(has_label(page, "External servers"));
+    assert!(has_label(page, "Idle"));
+    use runtime::mcp::Activity;
+    let bridge = &settings.bridge;
+    bridge.update("a", Activity::Listening);
+    assert!(has_label(page, "Listening"));
+    bridge.update("a", Activity::Connected);
+    bridge.update("b", Activity::Listening);
+    bridge.update("b", Activity::Connected);
+    bridge.update("b", Activity::Connected);
+    bridge.finish("a");
+    bridge.update("b", Activity::Disconnected);
+    assert!(has_label(page, "Connected"));
+    bridge.update("b", Activity::Disconnected);
+    assert!(has_label(page, "Listening"));
+    bridge.finish("b");
+    assert!(has_label(page, "Idle"));
+    assert!(has_label(
+        page,
+        "The last agent connected successfully. Its turn ended."
+    ));
     assert!(find_widget::<gtk::Entry>(page).is_none());
     assert!(click_label(page, "Add server"));
     let server = record_editor("Add server");
@@ -425,6 +457,7 @@ fn settings_records(app: &Rc<App>) {
     ));
     assert!(click_label(server.upcast_ref(), "Save server"));
     wait_for(|| !server.is_visible());
+    assert!(has_label(page, "Ryn bridge"));
     assert!(click_label(page, "example"));
     let edit = record_editor("Edit server");
     edit.close();

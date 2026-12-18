@@ -596,7 +596,7 @@ impl App {
             while let Ok(event) = rx.recv().await {
                 let Some(app) = weak.upgrade() else { return };
                 match event {
-                    Event::Bridge(_) => (),
+                    Event::Bridge(activity) => app.ui.settings.bridge.update(&c.id, activity),
                     Event::Delta(s) => c.append(&s),
                     Event::Progress(s) => c.show_status(&s),
                     Event::Approval(msg, tx) => {
@@ -618,6 +618,7 @@ impl App {
                 }
             }
             if let Some(app) = weak.upgrade() {
+                app.ui.settings.bridge.finish(&c.id);
                 c.running.take();
                 c.lock(false);
                 if let Err(e) = app.finish(&c, record, pos + 1, result, summarize) {

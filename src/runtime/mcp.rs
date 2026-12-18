@@ -129,6 +129,34 @@ async fn discover(client: &mut Process) -> Result<Value> {
     client.request(2, "tools/list", json!({})).await
 }
 
+pub fn test_bridge() -> Result<()> {
+    super::run(async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let tools = vec![json!({"name":"ryn_test","inputSchema":{"type":"object"}})];
+            let (tx, _rx) = async_channel::unbounded();
+            let bridge = Bridge::start(tools.clone(), Events(tx)).await?;
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let mut client = Process::start(
+                tokio::process::Command::new(exe)
+                    .arg("mcp")
+                    .arg(&bridge.path),
+            )?;
+            let list = discover(&mut client).await?;
+            if list["tools"] != json!(tools) {
+                return Err("Unexpected tool list from the local bridge.".into());
+            }
+            client.request(3, "ping", json!({})).await?;
+            let status = client.child.wait().await.map_err(|e| e.to_string())?;
+            if !status.success() {
+                return Err(format!("Local bridge exited with {status}."));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| "Local bridge test timed out.")?
+    })
+}
+
 async fn dispatch(tools: &[Value], events: &Events, msg: Value) -> Value {
     let mut reply = json!({"jsonrpc":"2.0","id":msg["id"]});
     let p = &msg["params"];

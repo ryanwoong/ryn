@@ -905,11 +905,30 @@ window.ryn decoration {
   margin-bottom: 5px;
   color: @ryn_link;
 }
+.ryn .bridge-card,
 .ryn .record {
   padding: 12px 14px;
   border-radius: 10px;
   background: @ryn_card;
   border: 1px solid @ryn_card_border;
+}
+.ryn .bridge-card {
+  padding: 16px;
+}
+.ryn .bridge-card .glyph {
+  color: @ryn_link;
+}
+.ryn .bridge-status {
+  font-size: 13px;
+  font-weight: 600;
+  color: @ryn_muted;
+}
+.ryn .bridge-status.connected,
+.ryn .bridge-card .passed {
+  color: @ryn_live;
+}
+.ryn .bridge-card .error {
+  color: @ryn_danger;
 }
 .ryn .record:hover {
   border-color: @ryn_card_edge;
