@@ -209,6 +209,9 @@ pub async fn complete(turn: Turn) -> Result<Output> {
     })).collect::<Vec<_>>();
     let mut messages = vec![json!({"role":"system","content":turn.instructions})];
     messages.extend(turn.history.clone());
+    if !turn.context.is_empty() {
+        messages.push(json!({"role":"user","content":turn.context}));
+    }
     messages.push(json!({"role":"user","content":turn.message}));
     let mut output = Output::default();
     let mut remaining = turn.workspace.recent.max(12000);

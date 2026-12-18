@@ -1,3 +1,4 @@
+mod commands;
 use crate::{
     App, highlight,
     history::{self, History, Message},
@@ -8,6 +9,7 @@ use crate::{
     view::{button, clipped, label, styled},
     workspace::{MAIN, Result, Workspace},
 };
+use commands::Picker;
 use gtk::{
     Orientation::{Horizontal, Vertical},
     glib::{self, clone},
@@ -30,6 +32,7 @@ pub struct Chat {
     older: gtk::Button,
     first: std::cell::Cell<i64>,
 
+    picker: Picker,
     entry: gtk::TextView,
     send: gtk::Button,
     cancel: gtk::Button,
@@ -124,7 +127,10 @@ fn composer(agent: &Agent) -> (gtk::Box, gtk::TextView, gtk::Button, gtk::Button
     entry.style_context().add_class("prompt");
     let input = gtk::Overlay::new();
     input.add(&scroll);
-    let placeholder = label(&format!("Message {}…", agent.name), "chat-placeholder");
+    let placeholder = label(
+        &format!("Message {}…   / for commands", agent.name),
+        "chat-placeholder",
+    );
     placeholder.set_valign(gtk::Align::Start);
     placeholder.set_ellipsize(gtk::pango::EllipsizeMode::End);
     placeholder.set_margin_top(entry.top_margin());
@@ -351,6 +357,8 @@ impl App {
         transcript.set_cursor_visible(false);
         page.pack_start(&scroll, true, true, 0);
         let (composer, entry, send, cancel) = composer(&agent);
+        let picker = Picker::new();
+        page.add(&picker.scroll);
         page.add(&composer);
         let row = styled(gtk::Box::new(Horizontal, 0), "session");
         let info = gtk::Box::new(Vertical, 3);
@@ -373,6 +381,7 @@ impl App {
             transcript,
             older: older.clone(),
             first: Default::default(),
+            picker,
             entry,
             send,
             cancel,
@@ -396,6 +405,7 @@ impl App {
             }
             app.dismiss_chat(&c);
         }));
+        Picker::connect(app, &c);
         c.send
             .connect_clicked(clone!(@weak app, @weak c => move |_| {
                 let buffer = c.entry.buffer().unwrap();
@@ -405,7 +415,7 @@ impl App {
                 if text.trim().is_empty() {
                     return;
                 }
-                match app.ask(&c, text.to_string()) {
+                match c.picker.submit(&app,&c, text.to_string()) {
                     Ok(()) => buffer.set_text(""),
                     Err(e) => app.error(&e),
                 }
@@ -466,9 +476,15 @@ impl App {
         self.managed(id, Some(path), a, binding[3] == "1")
     }
     pub fn ask(self: &Rc<Self>, c: &Rc<Chat>, message: String) -> Result<()> {
-        self.turn(c, message, false)
+        self.turn(c, message, false, None)
     }
-    fn turn(self: &Rc<Self>, c: &Rc<Chat>, message: String, reporting: bool) -> Result<()> {
+    fn turn(
+        self: &Rc<Self>,
+        c: &Rc<Chat>,
+        message: String,
+        reporting: bool,
+        command: Option<crate::skills::Request>,
+    ) -> Result<()> {
         if c.busy() {
             return Err("A turn is already running.".into());
         }
@@ -495,7 +511,7 @@ impl App {
             if visible {
                 self.focus_chat(&chat);
             }
-            return self.turn(&chat, message, reporting);
+            return self.turn(&chat, message, reporting, command);
         }
         if agent.kind == Profile::Native && !w.providers.contains_key(&agent.options.provider) {
             return Err("Check the native profile’s provider.".into());
@@ -549,12 +565,6 @@ impl App {
                 .insert("external".into(), crate::workspace::Policy::Deny);
             tools.retain(|t| matches!(t["name"].as_str(), Some("ryn_chats" | "ryn_read_chat")));
         }
-        let input = if extra.is_empty() {
-            message.clone()
-        } else {
-            format!("{extra}\n\nCurrent request\n{message}")
-        };
-
         let record = history::Chat {
             id: c.id.clone(),
             folder: c.scope(),
@@ -584,7 +594,9 @@ impl App {
             instructions,
             history,
             remote,
-            message: input,
+            message,
+            context: extra,
+            command,
             tools,
             events: Events(send),
         }
@@ -627,7 +639,7 @@ impl App {
                 }
                 if !c.pending.borrow().is_empty() {
                     let msg = c.pending.take().join("\n");
-                    if let Err(e) = app.turn(&c, msg, true) {
+                    if let Err(e) = app.turn(&c, msg, true, None) {
                         c.show_status(&e)
                     }
                 }
@@ -711,7 +723,7 @@ impl App {
                     if parent.busy() {
                         parent.pending.borrow_mut().push(notice)
                     } else {
-                        self.turn(&parent, notice, true)?
+                        self.turn(&parent, notice, true, None)?
                     }
                 }
             }

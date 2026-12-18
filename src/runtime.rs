@@ -19,6 +19,8 @@ pub struct Turn {
     pub history: Vec<Value>,
     pub remote: String,
     pub message: String,
+    pub context: String,
+    pub command: Option<crate::skills::Request>,
     pub tools: Vec<Value>,
     pub events: Events,
 }

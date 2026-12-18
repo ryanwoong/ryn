@@ -649,6 +649,23 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     });
     app.ui.orchestrator.emit_clicked();
     let parent = app.chats.borrow()[MAIN].clone();
+    let list = find_widget::<gtk::ListBox>(parent.page.upcast_ref()).unwrap();
+    let composer = parent.page.children().last().unwrap().clone();
+    let entry = find_widget::<gtk::TextView>(&composer).unwrap();
+    let buffer = entry.buffer().unwrap();
+    buffer.set_text("/ryn:mem");
+    wait_for(|| list.is_mapped() && list.selected_row().is_some());
+    let selected = list.selected_row().unwrap();
+    assert!(has_label(selected.upcast_ref(), "/ryn:memory"));
+    list.emit_by_name::<()>("row-activated", &[&selected]);
+    assert_eq!(
+        buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), false)
+            .unwrap(),
+        "/ryn:memory "
+    );
+    assert!(!list.is_mapped());
+    buffer.set_text("");
     glib::timeout_add_local(Duration::from_millis(20), move || {
         for window in gtk::Window::list_toplevels() {
             if let Ok(dialog) = window.downcast::<gtk::Dialog>()

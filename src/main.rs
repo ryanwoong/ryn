@@ -14,6 +14,7 @@ mod profile;
 mod projects;
 mod runtime;
 mod settings;
+mod skills;
 mod sqlite;
 mod terminal;
 mod theme;
