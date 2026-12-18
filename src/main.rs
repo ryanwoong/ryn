@@ -9,6 +9,7 @@ mod icons;
 mod landing;
 mod memory;
 mod modal;
+mod preferences;
 mod profile;
 mod projects;
 mod runtime;
@@ -125,6 +126,7 @@ impl App {
     fn connect(app: &Rc<Self>) {
         let ui = &app.ui;
         Self::connect_general(app);
+        Self::connect_settings_sections(app);
         ui.orchestrator
             .connect_clicked(clone!(@weak app=>move |_| app.open_main()));
         ui.setup_profile
@@ -133,7 +135,7 @@ impl App {
                     app.open_settings(false);
                 } else {
                     app.open_settings(true);
-                    if app.ui.settings.agents.add.is_sensitive() {
+                    if app.ui.settings.profiles.add.is_sensitive() {
                         app.edit_agent(None);
                     }
                 }
@@ -173,7 +175,7 @@ impl App {
                 }
             } else {
                 app.open_settings(true);
-                if app.ui.settings.agents.add.is_sensitive() {
+                if app.ui.settings.profiles.add.is_sensitive() {
                     app.edit_agent(None);
                 }
             }
@@ -240,8 +242,12 @@ impl App {
     }
 
     fn confirm(&self, message: &str, action: &str) -> bool {
+        Self::confirm_for(&self.ui.window, message, action)
+    }
+
+    fn confirm_for(parent: &impl IsA<gtk::Window>, message: &str, action: &str) -> bool {
         let dialog = gtk::MessageDialog::new(
-            Some(&self.ui.window),
+            Some(parent),
             gtk::DialogFlags::MODAL,
             gtk::MessageType::Question,
             gtk::ButtonsType::None,
@@ -359,19 +365,26 @@ impl App {
     }
 
     fn open_settings(self: &Rc<Self>, profiles: bool) {
-        self.ui.settings.open(&self.ui.window, profiles);
         if profiles {
-            self.refresh_profiles();
+            self.settings_page(preferences::Section::Profiles, "");
+            self.ui.settings.open(&self.ui.window, true);
+        } else {
+            self.open_workspace_settings(preferences::Section::Orchestrator, "");
         }
     }
 
+    fn open_workspace_settings(self: &Rc<Self>, section: preferences::Section, target: &str) {
+        self.settings_page(section, target);
+        self.ui.settings.open(&self.ui.window, false);
+    }
+
     fn close_settings(self: &Rc<Self>) {
-        if !self.ui.settings.agents.page.is_sensitive() {
+        if !self.ui.settings.profiles.page.is_sensitive() {
             return;
         }
         self.ui.settings.modal.close();
-        self.ui.settings.agents.cancel_edit();
-        self.ui.settings.agents.clear_login();
+        self.ui.settings.profiles.cancel_edit();
+        self.ui.settings.profiles.clear_login();
         if self.ui.pages.visible_child().as_ref() == Some(self.ui.main_setup.upcast_ref()) {
             self.open_main();
         }

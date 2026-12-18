@@ -18,6 +18,7 @@ use std::rc::Rc;
 pub struct AgentPanel {
     pub page: Stack,
     pub add: Button,
+    editor: glib::WeakRef<gtk::Dialog>,
     refresh: Button,
     rows: Box,
     error: Label,
@@ -36,17 +37,11 @@ fn show_error(label: &Label, error: &str) {
 
 impl AgentPanel {
     pub fn new() -> Self {
-        let page = styled(transitions::stack(), "settings-page");
+        let page = transitions::stack();
         page.set_homogeneous(false);
-        let list = Box::new(Vertical, 16);
-        let header = styled(Box::new(Horizontal, 10), "actions");
-        let title = Box::new(Vertical, 0);
-        title.add(&label("Your profiles", "settings-field"));
-        title.add(&label(
-            "The default profile is used for new chats.",
-            "muted",
-        ));
-        header.pack_start(&title, true, true, 0);
+        let list = Box::new(Vertical, 0);
+        let header = styled(Box::new(Horizontal, 10), "workspace-header");
+        header.pack_start(&label("Agent profiles", "workspace-title"), true, true, 0);
         let saved = label("✓  Saved", "saved");
         saved.set_no_show_all(true);
         header.add(&saved);
@@ -54,15 +49,24 @@ impl AgentPanel {
         header.add(&refresh);
         let content = Box::new(Horizontal, 7);
         content.add(&icon(Icon::Plus, 16));
-        content.add(&label("New profile", "start-label"));
+        content.add(&label("Add profile", "start-label"));
         let add = button("start", &content);
         add.set_valign(Align::Center);
         header.add(&add);
         list.add(&header);
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
+        let form = styled(Box::new(Vertical, 14), "workspace-form");
+        let detail = label(
+            "A profile sets the model, instructions and tools for a chat. Several Ryn Native profiles can share one provider.",
+            "muted",
+        );
+        detail.set_line_wrap(true);
+        detail.set_max_width_chars(58);
+        form.add(&detail);
         let rows = Box::new(Vertical, 8);
-        scroll.add(&rows);
+        form.add(&rows);
+        scroll.add(&form);
         list.pack_start(&scroll, true, true, 0);
         let error = clipped("", "error");
         error.set_no_show_all(true);
@@ -70,6 +74,7 @@ impl AgentPanel {
         page.add_named(&list, "list");
         Self {
             page,
+            editor: Default::default(),
             add,
             refresh,
             rows,
@@ -78,23 +83,22 @@ impl AgentPanel {
         }
     }
 
-    fn show(&self, name: &str, view: &Box) {
-        if let Some(old) = self.page.child_by_name(name) {
-            self.page.remove(&old);
+    pub fn cancel_edit(&self) {
+        if let Some(editor) = self.editor.upgrade() {
+            self.editor.set(None);
+            editor.close();
         }
-        self.page.add_named(view, name);
-        view.show_all();
-        self.page.set_visible_child(view);
     }
 
-    pub fn cancel_edit(&self) {
-        self.page.set_visible_child_name("list");
-        if let Some(editor) = self.page.child_by_name("editor") {
-            self.page.remove(&editor);
+    fn set_busy(&self, busy: bool) {
+        self.page.set_sensitive(!busy);
+        if let Some(editor) = self.editor.upgrade() {
+            crate::settings::Editor::set_busy(&editor, busy);
         }
     }
 
     pub fn clear_login(&self) {
+        self.page.set_visible_child_name("list");
         if let Some(login) = self.page.child_by_name("login") {
             self.page.remove(&login);
         }
@@ -120,12 +124,7 @@ pub(crate) fn choice(text: &str, shape: Option<Icon>, group: Option<&RadioButton
 
 impl App {
     pub fn connect_profiles(app: &Rc<Self>) {
-        let panel = &app.ui.settings.agents;
-        app.ui.settings.tabs.connect_switch_page(clone!(@weak app => move |_,_,index| {
-            if index==1 && app.ui.settings.modal.is_open() && app.ui.settings.agents.page.visible_child_name().as_deref()==Some("list") {
-                app.refresh_profiles();
-            }
-        }));
+        let panel = &app.ui.settings.profiles;
         panel
             .add
             .connect_clicked(clone!(@weak app => move |_| app.edit_agent(None)));
@@ -135,7 +134,7 @@ impl App {
     }
 
     pub fn refresh_profiles(self: &Rc<Self>) {
-        let panel = &self.ui.settings.agents;
+        let panel = &self.ui.settings.profiles;
         panel.cancel_edit();
         panel.clear_login();
         panel.error.hide();
@@ -159,7 +158,7 @@ impl App {
             for item in [
                 label("No profiles yet", "profile-name"),
                 label(
-                    "Add Codex, Claude or a custom command to start a chat.",
+                    "Add a profile to start a chat with your preferred agent.",
                     "muted",
                 ),
             ] {
@@ -179,6 +178,7 @@ impl App {
             None
         };
         self.agents.replace(profiles);
+        self.refresh_defaults();
         for (index, agent) in self.agents.borrow().iter().enumerate() {
             let row = transitions::row(&self.profile_row(index, agent));
             panel.rows.add(&row);
@@ -209,12 +209,19 @@ impl App {
         name.set_tooltip_text(Some(&agent.name));
         text.add(&name);
         let description = match (&agent.custom, agent.kind) {
+            (_, Profile::Native) => agent.options.model.as_str(),
             (None, _) => "CLI account",
             (Some(config), Profile::Custom) => &config.executable,
-            _ => "Custom configuration",
+            _ => "Custom setup",
         };
-        let detail = format!("{}  ·  {description}", agent.kind.name());
-        let detail = clipped(&detail, "muted");
+        let summary = if agent.name == agent.kind.name() {
+            description.to_owned()
+        } else {
+            format!("{}  ·  {description}", agent.kind.name())
+        };
+        let detail = clipped(&summary, "muted");
+        detail.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        detail.set_tooltip_text(Some(&summary));
         if let Some(path) = &agent.directory {
             detail.set_tooltip_text(Some(&display_path(path)));
         }
@@ -230,10 +237,7 @@ impl App {
             let badge = label("Default", "default-badge");
             badge.set_halign(Align::Center);
             badge.set_valign(Align::Center);
-            let slot = Box::new(Horizontal, 0);
-            slot.set_size_request(110, -1);
-            slot.pack_start(&badge, true, true, 0);
-            row.add(&slot);
+            row.add(&badge);
         } else {
             let select = action("Make default");
             select.set_size_request(110, -1);
@@ -242,7 +246,7 @@ impl App {
                 let mut profiles = app.agents.borrow().clone();
                 let choice = profiles.remove(index);
                 profiles.insert(0, choice);
-                app.save_profiles(profiles, vec![], &app.ui.settings.agents.error);
+                app.save_profiles(profiles, vec![], &app.ui.settings.profiles.error);
             }));
             row.add(&select);
         }
@@ -318,14 +322,14 @@ impl App {
         let app = self.clone();
         let config = self.config.clone();
         let error = error.clone();
-        self.ui.settings.agents.page.set_sensitive(false);
+        self.ui.settings.profiles.set_busy(true);
         show_error(&error, "Saving to wallet…");
         glib::MainContext::default().spawn_local(async move {
             let result = gio::spawn_blocking(move || {
                 credentials::save(&config, &before, &profiles, changes)
             })
             .await;
-            app.ui.settings.agents.page.set_sensitive(true);
+            app.ui.settings.profiles.set_busy(false);
             match result {
                 Ok(Ok(cleaned)) => app.saved(cleaned),
                 Ok(Err(e)) => show_error(&error, &e),
@@ -336,7 +340,7 @@ impl App {
 
     fn saved(self: &Rc<Self>, cleaned: bool) {
         self.refresh_profiles();
-        let panel = &self.ui.settings.agents;
+        let panel = &self.ui.settings.profiles;
         if !cleaned {
             show_error(
                 &panel.error,
@@ -354,7 +358,7 @@ impl App {
     }
 
     fn connect_agent(self: &Rc<Self>, agent: &Agent, connection: &Connection) {
-        let view = Box::new(Vertical, 12);
+        let view = styled(Box::new(Vertical, 12), "workspace-form");
         let header = Box::new(Horizontal, 14);
         let back = action("←  Profiles");
         let app = self;
@@ -366,7 +370,11 @@ impl App {
         status.set_line_wrap(true);
         status.set_max_width_chars(72);
         view.add(&status);
-        self.ui.settings.agents.show("login", &view);
+        let panel = &self.ui.settings.profiles;
+        panel.clear_login();
+        panel.page.add_named(&view, "login");
+        view.show_all();
+        panel.page.set_visible_child(&view);
         if let Connection::Setup(error) | Connection::Missing(error) = connection {
             status.set_text(error);
             return;

@@ -4,14 +4,15 @@ use crate::{
     explorer::Explorer,
     icons::{Icon, icon},
     modal::Modal,
+    preferences::{Section, SettingsPanel},
     theme::{Appearance, Theme},
     transitions::{self, Motion},
-    view::{label, styled, tool},
+    view::{button, label, styled, tool},
 };
 use gtk::{
-    Box, Button,
+    Box, Button, Dialog,
     Orientation::{Horizontal, Vertical},
-    Overlay,
+    Overlay, ResponseType,
     glib::{self, clone},
     prelude::*,
 };
@@ -20,7 +21,9 @@ use std::{cell::Cell, path::Path, rc::Rc};
 pub struct Settings {
     pub modal: Modal,
     pub tabs: gtk::Notebook,
-    pub agents: AgentPanel,
+    pub profiles: AgentPanel,
+    pub agents: SettingsPanel,
+    pub workspace: SettingsPanel,
     pub close: Button,
     general: General,
 }
@@ -43,10 +46,12 @@ impl Settings {
         }
         frame.pack_start(&panel, true, true, 0);
         body.connect_size_allocate(clone!(@weak panel => move |_, area| {
-            let width = (area.width() - 34).clamp(680, 868);
-            let height = (area.height() - 20).clamp(444, 628);
+            let width = (area.width() - 34).clamp(680, 948);
+            let height = (area.height() - 20).clamp(444, 720);
             if panel.width_request() != width || panel.height_request() != height {
-                panel.set_size_request(width, height);
+                glib::idle_add_local_once(clone!(@weak panel => move || {
+                    panel.set_size_request(width, height);
+                }));
             }
         }));
         let title = styled(Box::new(Horizontal, 10), "settings-header");
@@ -57,10 +62,15 @@ impl Settings {
         let tabs = styled(gtk::Notebook::new(), "settings-tabs");
         tabs.set_show_border(false);
         panel.pack_start(&tab_indicator(&tabs), true, true, 0);
+        use Section::*;
+        let workspace =
+            SettingsPanel::new([Orchestrator, Projects, Instructions, Memory, Context, Usage]);
+        tabs.append_page(&workspace.page, Some(&tab(Icon::Mark, "Workspace")));
+        let agents = SettingsPanel::new([Profiles, Providers, Servers]);
+        tabs.append_page(&agents.page, Some(&tab(Icon::Agents, "Agents")));
+        let profiles = AgentPanel::new();
         let general = General::new();
         tabs.append_page(&general.page, Some(&tab(Icon::Settings, "General")));
-        let agents = AgentPanel::new();
-        tabs.append_page(&agents.page, Some(&tab(Icon::Agents, "Agent profiles")));
         let explorer = Explorer::new(data);
         let database = tabs.append_page(&explorer.page, Some(&tab(Icon::Database, "Database")));
         tabs.connect_switch_page(move |_, page, index| {
@@ -80,18 +90,101 @@ impl Settings {
             modal,
             tabs,
             agents,
+            profiles,
+            workspace,
             close,
         }
     }
 
     pub fn open(&self, window: &gtk::Window, profiles: bool) {
-        self.tabs.set_current_page(Some(u32::from(profiles)));
+        let page = if profiles {
+            self.tabs.page_num(&self.agents.page)
+        } else {
+            self.tabs.page_num(&self.workspace.page)
+        };
+        self.tabs.set_current_page(page);
         self.modal.open(window);
         if profiles {
-            self.agents.add.grab_focus();
+            self.profiles.add.grab_focus();
         } else {
             self.tabs.grab_focus();
         }
+    }
+}
+
+pub(crate) struct Editor {
+    pub dialog: Dialog,
+    pub form: Box,
+    pub actions: Box,
+    pub save: Button,
+}
+
+impl Editor {
+    pub fn new(parent: &impl IsA<gtk::Window>, shape: Icon, title: &str, save_label: &str) -> Self {
+        let dialog = crate::view::app_window(Dialog::with_buttons(
+            Some(title),
+            Some(parent),
+            gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+            &[],
+        ));
+        dialog.style_context().add_class("record-dialog");
+        dialog.set_position(gtk::WindowPosition::CenterOnParent);
+        dialog.set_default_size(560, -1);
+        let heading = styled(Box::new(Horizontal, 10), "workspace-header");
+        heading.add(&icon(shape, 20));
+        heading.pack_start(&label(title, "workspace-title"), true, true, 0);
+        let close = crate::view::tool(Icon::Close, "Close");
+        close.connect_clicked(clone!(@weak dialog => move |_| dialog.close()));
+        heading.add(&close);
+        dialog.set_titlebar(Some(&heading));
+        let area = dialog.content_area();
+        let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
+        scroll.set_propagate_natural_height(true);
+        scroll.set_max_content_height(380);
+        let form = styled(Box::new(Vertical, 12), "workspace-form");
+        scroll.add(&form);
+        area.pack_start(&scroll, true, true, 0);
+        let actions = styled(Box::new(Horizontal, 8), "actions");
+        let save = button("start", &gtk::Label::new(Some(save_label)));
+        actions.pack_end(&save, false, false, 0);
+        let cancel = button("cancel", &gtk::Label::new(Some("Cancel")));
+        cancel.connect_clicked(clone!(@weak dialog => move |_| dialog.close()));
+        actions.pack_end(&cancel, false, false, 0);
+        area.add(&actions);
+        dialog.connect_delete_event(|dialog, _| {
+            if dialog.is_deletable() {
+                glib::Propagation::Proceed
+            } else {
+                glib::Propagation::Stop
+            }
+        });
+        dialog.connect_response(|dialog, response| {
+            if response != ResponseType::DeleteEvent {
+                dialog.close();
+            }
+        });
+        Self {
+            dialog,
+            form,
+            actions,
+            save,
+        }
+    }
+
+    pub fn set_busy(dialog: &Dialog, busy: bool) {
+        // Disabling the whole dialog drops GTK’s modal grab when another editor is underneath.
+        dialog.content_area().set_sensitive(!busy);
+        if let Some(bar) = dialog.titlebar() {
+            bar.set_sensitive(!busy);
+        }
+        dialog.set_deletable(!busy);
+    }
+
+    pub fn remove(&self, title: &str) -> Button {
+        let remove = button("workspace-danger", &gtk::Label::new(Some(title)));
+        self.actions.add(&remove);
+        remove
     }
 }
 

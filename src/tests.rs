@@ -4,6 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[track_caller]
 fn wait_for(condition: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while !condition() {
@@ -58,6 +59,17 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     let config = project.path().join("config");
     let app = App::new(config.clone(), project.path().join("data"));
     assert!(app.ui.landing.page.is_child_visible());
+    assert!(app.ui.orchestrator.is_visible());
+    app.ui.orchestrator.emit_clicked();
+    assert!(app.ui.main_setup.is_child_visible());
+    assert!(app.chats.borrow().is_empty());
+    app.ui.setup_profile.emit_clicked();
+    let setup = record_editor("Add profile");
+    assert!(click_label(setup.upcast_ref(), "Cancel"));
+    wait_for(|| !setup.is_visible());
+    app.close_settings();
+    assert!(app.ui.main_setup.is_child_visible());
+    app.ui.go_home.emit_clicked();
     assert!(!app.ui.project_crumb.is_visible());
     assert!(!app.ui.new_chat.is_visible());
     assert!(!app.ui.shell.is_visible());
@@ -86,15 +98,49 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     app.ui.start.emit_clicked();
     assert!(settings.modal.is_open());
     assert!(!app.ui.start.is_sensitive());
-    let panel = &settings.agents;
-    assert_eq!(panel.page.visible_child_name().as_deref(), Some("editor"));
-    let editor = panel.page.visible_child().unwrap();
-    let name = find_widget::<gtk::Entry>(&editor).unwrap();
+    let panel = &settings.profiles;
+    assert_eq!(settings.tabs.current_page(), Some(1));
+    let editor = record_editor("Add profile");
+    let name = find_widget::<gtk::Entry>(editor.upcast_ref()).unwrap();
     name.set_text("Draft");
-    settings.tabs.set_current_page(Some(2));
-    assert_eq!(settings.tabs.current_page(), Some(2));
-    settings.tabs.set_current_page(Some(1));
+    assert!(click_label(editor.upcast_ref(), "Ryn Native"));
+    assert!(click_label(editor.upcast_ref(), "Add provider"));
+    let provider = record_editor("Add provider");
+    assert_eq!(provider.transient_for().as_ref(), Some(editor.upcast_ref()));
+    assert!(fill(provider.upcast_ref(), "Strata", "Draft server"));
+    assert!(fill(
+        provider.upcast_ref(),
+        "http://127.0.0.1:8080/v1",
+        "http://localhost:8080/v1"
+    ));
+    assert!(click_label(provider.upcast_ref(), "Save provider"));
+    wait_for(|| !provider.is_visible());
     assert_eq!(name.text(), "Draft");
+    let selected = find_widget::<gtk::ComboBoxText>(editor.upcast_ref()).unwrap();
+    assert_eq!(selected.active_text().as_deref(), Some("Draft server"));
+    assert!(click_label(
+        editor.upcast_ref(),
+        "Generation and external tools"
+    ));
+    assert!(click_label(editor.upcast_ref(), "Add server"));
+    let server = record_editor("Add server");
+    assert!(fill(
+        server.upcast_ref(),
+        "Letters, digits and underscores",
+        "draft_tools"
+    ));
+    assert!(fill(
+        server.upcast_ref(),
+        "Executable and arguments",
+        "example --stdio"
+    ));
+    assert!(click_label(server.upcast_ref(), "Save server"));
+    wait_for(|| !server.is_visible());
+    assert!(click_label(editor.upcast_ref(), "draft_tools"));
+    assert_eq!(selected.active_text().as_deref(), Some("Draft server"));
+    assert_eq!(name.text(), "Draft");
+    assert!(click_label(editor.upcast_ref(), "Cancel"));
+    wait_for(|| !editor.is_visible());
     assert!(app.agents.borrow().is_empty());
     app.key_press(gdk::keys::constants::Escape, gdk::ModifierType::empty());
     assert!(!settings.modal.is_open());
@@ -105,7 +151,11 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     assert!(!config.join("profiles.json").exists());
 
     app.ui.preferences.emit_clicked();
-    let general = settings.tabs.nth_page(Some(0)).unwrap();
+    assert_eq!(settings.tabs.page_num(&settings.workspace.page), Some(0));
+    assert_eq!(settings.tabs.current_page(), Some(0));
+    assert_eq!(settings.tabs.page_num(&settings.agents.page), Some(1));
+    settings.tabs.set_current_page(Some(2));
+    let general = settings.tabs.nth_page(Some(2)).unwrap();
     assert!(click_label(&general, "System"));
     assert_eq!(theme::Appearance::load(&config), theme::Appearance::System);
     assert!(click_label(&general, "Light"));
@@ -124,11 +174,13 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     settings.tabs.set_current_page(Some(1));
     for (label, cli) in [("Work", "Claude"), ("Personal", "Codex")] {
         panel.add.emit_clicked();
-        let editor = panel.page.visible_child().unwrap();
-        find_widget::<gtk::Entry>(&editor).unwrap().set_text(label);
-        assert!(click_label(&editor, cli));
-        assert!(click_label(&editor, "Create profile"));
-        assert_eq!(panel.page.visible_child_name().as_deref(), Some("list"));
+        let editor = record_editor("Add profile");
+        find_widget::<gtk::Entry>(editor.upcast_ref())
+            .unwrap()
+            .set_text(label);
+        assert!(click_label(editor.upcast_ref(), cli));
+        assert!(click_label(editor.upcast_ref(), "Create profile"));
+        wait_for(|| !editor.is_visible());
     }
     assert_eq!(app.agents.borrow()[0].name, "Work");
     assert_eq!(app.agents.borrow()[0].kind, Profile::Claude);
@@ -202,11 +254,12 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     );
     assert!(!app.ui.composer.is_child_visible());
     app.edit_agent(Some(0));
-    let editor = panel.page.visible_child().unwrap();
+    let editor = record_editor("Edit profile").upcast::<gtk::Widget>();
     find_widget::<gtk::Entry>(&editor)
         .unwrap()
         .set_text("Cancelled");
     assert!(click_label(&editor, "Cancel"));
+    wait_for(|| !editor.is_visible());
     assert_eq!(app.agents.borrow()[0].name, "Personal");
     settings.close.emit_clicked();
     assert_eq!(app.ui.window.focused_widget(), focus);
@@ -260,8 +313,8 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     }
     app.ui.preferences.emit_clicked();
     assert_eq!(settings.tabs.current_page(), Some(0));
-    settings.tabs.set_current_page(Some(2));
-    let page = settings.tabs.nth_page(Some(2)).unwrap();
+    settings.tabs.set_current_page(Some(3));
+    let page = settings.tabs.nth_page(Some(3)).unwrap();
     let tree = find_widget::<gtk::TreeView>(&page).unwrap();
     let search = find_widget::<gtk::Entry>(&page).unwrap();
     let count = || tree.model().map(|model| model.iter_n_children(None));
@@ -280,7 +333,7 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     app.ui.profile.emit_clicked();
     assert_eq!(settings.tabs.current_page(), Some(1));
     app.edit_agent(Some(0));
-    let editor = panel.page.visible_child().unwrap();
+    let editor = record_editor("Edit profile").upcast::<gtk::Widget>();
     assert!(click_label(&editor, "Custom"));
     assert!(fill(&editor, "Command or absolute path", "/bin/sh"));
     assert!(fill(
@@ -292,6 +345,7 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     assert!(fill(&editor, "Variable name", "DEMO"));
     assert!(fill(&editor, "Value", "test passed"));
     assert!(click_label(&editor, "Save changes"));
+    wait_for(|| !editor.is_visible());
     let saved = Agent::load(&config).unwrap();
     assert_eq!(saved[0].kind, Profile::Custom);
     assert_eq!(
@@ -313,4 +367,14 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     app.go_home();
     assert!(app.ui.landing.page.is_child_visible());
     assert!(!app.ui.project_crumb.is_visible());
+}
+
+fn record_editor(title: &str) -> gtk::Dialog {
+    gtk::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|window| window.downcast::<gtk::Dialog>().ok())
+        .find(|dialog| {
+            dialog.title().as_deref() == Some(title) && dialog.is_visible() && dialog.is_modal()
+        })
+        .unwrap_or_else(|| panic!("Missing modal {title}"))
 }
