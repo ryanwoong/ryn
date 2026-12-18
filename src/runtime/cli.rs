@@ -66,7 +66,8 @@ fn claude_flags(cmd: &mut Command, main: bool) {
     }
 }
 
-fn metadata(v: &Value, kind: Profile) -> Option<Skill> {
+fn metadata(v: &Value, agent: &Agent, folder: &std::path::Path) -> Option<Skill> {
+    let kind = agent.kind;
     let name = v["name"].as_str()?;
     if !skills::valid_name(name) {
         return None;
@@ -89,8 +90,13 @@ fn metadata(v: &Value, kind: Profile) -> Option<Skill> {
         } else {
             "command"
         });
+        let location = if scope == "project" {
+            folder.to_str()?
+        } else {
+            &agent.id
+        };
         (
-            format!("claude:{scope}:{name}"),
+            format!("claude:{scope}:{location}:{name}"),
             format!("Claude · {scope}"),
         )
     };
@@ -147,7 +153,7 @@ pub async fn discover(agent: &Agent, folder: &std::path::Path, main: bool) -> Re
         .as_array()
         .ok_or("The CLI did not return a command list.")?
         .iter()
-        .filter_map(|v| metadata(v, agent.kind))
+        .filter_map(|v| metadata(v, agent, folder))
         .collect())
 }
 

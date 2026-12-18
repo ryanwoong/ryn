@@ -594,8 +594,15 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     }
     app.close_settings();
     let path = folder.to_path_buf();
+    let worker_skill = folder.join(".ryn/skills/ryn-worker");
+    fs::create_dir_all(&worker_skill).unwrap();
+    fs::write(
+        worker_skill.join("SKILL.md"),
+        "---\ndescription: Worker fixture\n---\nWorker task is $ARGUMENTS",
+    )
+    .unwrap();
     let fixture = thread::spawn(move || {
-        for i in 0..4 {
+        for i in 0..6 {
             let (mut conn, _) = server.accept().unwrap();
             let mut reader = BufReader::new(&mut conn);
             let mut len = 0;
@@ -627,7 +634,22 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
                         .unwrap()
                         .contains("Delegate this request. Check files")
                 );
-                let args = json!({"project":path,"message":"Test assignment"}).to_string();
+                let args = json!({"project":path,"query":"ryn-worker"}).to_string();
+                let msg = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"list","function":{"name":"ryn_list_skills","arguments":args}}]},"finish_reason":"tool_calls"}]});
+                format!("data: {msg}\n\ndata: [DONE]\n\n")
+            } else if i == 1 {
+                let result = msgs[3]["content"].as_str().unwrap();
+                assert!(!result.contains("Worker task is"));
+                let result: Value = serde_json::from_str(result).unwrap();
+                let selected = &result["skills"][0];
+                assert_eq!(selected["skill"], "ryn-worker");
+                assert!(
+                    selected["skill_id"]
+                        .as_str()
+                        .unwrap()
+                        .contains(".ryn/skills/ryn-worker/")
+                );
+                let args = json!({"project":path,"message":"Test assignment","skill":selected["skill"],"skill_id":selected["skill_id"]}).to_string();
                 let msg = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"first","function":{"name":"ryn_create_","arguments":""}}]}}]});
                 let rest = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"chat","arguments":args}}]},"finish_reason":"tool_calls"}]});
                 format!("data: {msg}\n\ndata: {rest}\n\ndata: [DONE]\n\n")
@@ -640,12 +662,20 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
                                 .unwrap()
                                 .contains("worker rules")
                         );
-                        assert_eq!(msgs[1]["content"], "Test assignment");
+                        let prompt = msgs.as_array().unwrap().last().unwrap()["content"]
+                            .as_str()
+                            .unwrap();
+                        let expected = if i == 4 {
+                            "Follow up"
+                        } else {
+                            "Test assignment"
+                        };
+                        assert!(prompt.ends_with(&format!("Worker task is {expected}")));
                         "Work done"
                     }
                     "main" => {
-                        assert_eq!(msgs[3]["role"], "tool");
-                        assert!(msgs[3]["content"].as_str().unwrap().contains("Working"));
+                        assert_eq!(msgs[5]["role"], "tool");
+                        assert!(msgs[5]["content"].as_str().unwrap().contains("Working"));
                         "Assigned"
                     }
                     "switched" => {
@@ -684,13 +714,17 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     );
     assert!(!list.is_mapped());
     buffer.set_text("");
+    let mut approvals = 0;
     glib::timeout_add_local(Duration::from_millis(20), move || {
         for window in gtk::Window::list_toplevels() {
             if let Ok(dialog) = window.downcast::<gtk::Dialog>()
                 && dialog.title().as_deref() == Some("Review agent request")
             {
                 dialog.response(gtk::ResponseType::Accept);
-                return glib::ControlFlow::Break;
+                approvals += 1;
+                if approvals == 3 {
+                    return glib::ControlFlow::Break;
+                }
             }
         }
         glib::ControlFlow::Continue
@@ -711,6 +745,32 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     let tasks = app.visible_tasks(&db, &w).unwrap();
     assert_eq!(tasks[0][3], "Completed");
     let worker = app.restore(&tasks[0][0]).unwrap();
+    assert_eq!(
+        db.read(&worker.id).unwrap()[0].text,
+        "/ryn-worker Test assignment"
+    );
+    let context = glib::MainContext::default();
+    context
+        .block_on(app.execute_tool(
+            &parent,
+            "ryn_send",
+            &json!({"chat":worker.id,"message":"Follow up","skill":"ryn-worker"}),
+        ))
+        .unwrap();
+    wait_for(|| !worker.busy());
+    let messages = db.read(&worker.id).unwrap();
+    assert_eq!(messages[2].text, "/ryn-worker Follow up");
+    assert_eq!(messages[3].text, "Work done");
+    let mut private = Workspace::load(&app.config).unwrap();
+    private.projects.get_mut(folder).unwrap().private = true;
+    private.save(&app.config).unwrap();
+    assert!(
+        context
+            .block_on(app.execute_tool(&parent, "ryn_list_skills", &json!({"project":folder})))
+            .is_err()
+    );
+    private.projects.get_mut(folder).unwrap().private = false;
+    private.save(&app.config).unwrap();
     app.focus_chat(&worker);
     assert!(worker.page.is_child_visible());
     app.dismiss_chat(&worker);
@@ -733,7 +793,7 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     assert!(!saved.monitor && saved.notify);
     assert_ne!(app.chats.borrow()[MAIN].page, parent.page);
     let parent = app.chats.borrow()[MAIN].clone();
-    app.ask(&parent, "Continue".into()).unwrap();
+    app.ask(&parent, "Continue".into(), None).unwrap();
     wait_for(|| !parent.busy());
     assert_eq!(db.read(MAIN).unwrap().last().unwrap().text, "Continued");
     fixture.join().unwrap();

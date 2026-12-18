@@ -211,7 +211,7 @@ pub async fn complete(mut turn: Turn) -> Result<Output> {
     let mut messages = vec![json!({"role":"system","content":turn.instructions})];
     messages.extend(turn.history.clone());
     if !turn.context.is_empty() {
-        messages.push(json!({"role":"user","content":turn.context}));
+        turn.message = format!("{}\n\nCurrent request\n{}", turn.context, turn.message);
     }
     messages.push(json!({"role":"user","content":turn.message}));
     let mut output = Output::default();

@@ -475,8 +475,13 @@ impl App {
         )?;
         self.managed(id, Some(path), a, binding[3] == "1")
     }
-    pub fn ask(self: &Rc<Self>, c: &Rc<Chat>, message: String) -> Result<()> {
-        self.turn(c, message, false, None)
+    pub fn ask(
+        self: &Rc<Self>,
+        c: &Rc<Chat>,
+        message: String,
+        command: Option<crate::skills::Request>,
+    ) -> Result<()> {
+        self.turn(c, message, false, command)
     }
     fn turn(
         self: &Rc<Self>,
@@ -618,11 +623,14 @@ impl App {
                         }
                         let _ = tx.send(app.authorize(&c, &msg));
                     }
-                    Event::Call(name, args, tx) => {
+                    Event::Call(name, args, mut tx) => {
                         if tx.is_closed() || c.running.borrow().is_none() {
                             continue;
                         }
-                        let _ = tx.send(app.execute_tool(&c, &name, &args));
+                        tokio::select! {
+                            _=tx.closed()=>(),
+                            result=app.execute_tool(&c,&name,&args)=>{let _=tx.send(result);}
+                        }
                     }
                     Event::Done(out) => {
                         result = out;

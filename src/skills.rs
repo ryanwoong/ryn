@@ -36,6 +36,12 @@ impl Skill {
             _ => None,
         }
     }
+    pub fn delegatable(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Claude { builtin: false } | Kind::Codex | Kind::Portable { issue: None, .. }
+        )
+    }
     pub fn available(&self, w: &Workspace) -> bool {
         self.issue().is_none() && !w.hidden_skills.contains(&self.id)
     }
@@ -62,6 +68,7 @@ impl Skill {
 pub struct Request {
     pub name: String,
     pub id: Option<String>,
+    pub delegated: bool,
 }
 
 pub fn valid_name(name: &str) -> bool {
@@ -88,6 +95,7 @@ impl Request {
         let name = prefix(text, kind)?.split(char::is_whitespace).next()?;
         valid_name(name).then(|| Self {
             name: name.into(),
+            delegated: false,
             id: selected.filter(|s| s.name == name).map(|s| s.id.clone()),
         })
     }
@@ -176,7 +184,7 @@ impl runtime::Turn {
             &self.workspace,
         )
         .await?;
-        items.retain(|s| s.available(&self.workspace));
+        items.retain(|s| s.available(&self.workspace) && (!request.delegated || s.delegatable()));
         let skill = request.resolve(items)?;
         if let Some(expanded) = skill.expand(&self.message) {
             self.message = expanded;

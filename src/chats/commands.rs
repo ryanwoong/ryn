@@ -193,6 +193,6 @@ impl Picker {
             }
             return Ok(());
         }
-        app.turn(c, message, false, request)
+        app.ask(c, message, request)
     }
 }

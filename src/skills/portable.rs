@@ -81,7 +81,6 @@ fn parse(path: &Path, default_name: &str, source: &str) -> Option<Skill> {
     let description = header
         .get("description")
         .and_then(|v| v.as_str())
-        .or_else(|| body.lines().next())
         .unwrap_or_default();
     Some(Skill {
         name: name.into(),
