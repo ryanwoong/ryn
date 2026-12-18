@@ -367,6 +367,7 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     app.go_home();
     assert!(app.ui.landing.page.is_child_visible());
     assert!(!app.ui.project_crumb.is_visible());
+    native_workspace(&app, &initial);
 }
 
 fn record_editor(title: &str) -> gtk::Dialog {
@@ -377,4 +378,286 @@ fn record_editor(title: &str) -> gtk::Dialog {
             dialog.title().as_deref() == Some(title) && dialog.is_visible() && dialog.is_modal()
         })
         .unwrap_or_else(|| panic!("Missing modal {title}"))
+}
+
+fn settings_records(app: &Rc<App>) {
+    let settings = &app.ui.settings;
+    let workspace = settings.workspace.page.upcast_ref();
+    assert!(!click_label(workspace, "Providers"));
+    assert!(!click_label(workspace, "MCP servers"));
+    settings.tabs.set_current_page(Some(1));
+    let page = settings.agents.page.upcast_ref();
+    assert!(settings.profiles.add.is_mapped());
+    assert!(click_label(page, "Providers"));
+    assert!(find_widget::<gtk::Entry>(page).is_none());
+    assert!(click_label(page, "fixture"));
+    let edit = record_editor("Edit provider");
+    assert!(click_label(edit.upcast_ref(), "Cancel"));
+    wait_for(|| !edit.is_visible());
+    assert!(click_label(page, "Add provider"));
+    let provider = record_editor("Add provider");
+    assert!(fill(provider.upcast_ref(), "Strata", "Local"));
+    assert!(fill(
+        provider.upcast_ref(),
+        "http://127.0.0.1:8080/v1",
+        "http://localhost:8000/v1"
+    ));
+    assert!(click_label(provider.upcast_ref(), "Save provider"));
+    wait_for(|| !provider.is_visible());
+    assert!(click_label(page, "Local"));
+    let edit = record_editor("Edit provider");
+    edit.close();
+    wait_for(|| !edit.is_visible());
+
+    assert!(click_label(page, "MCP servers"));
+    assert!(find_widget::<gtk::Entry>(page).is_none());
+    assert!(click_label(page, "Add server"));
+    let server = record_editor("Add server");
+    assert!(fill(
+        server.upcast_ref(),
+        "Letters, digits and underscores",
+        "example"
+    ));
+    assert!(fill(
+        server.upcast_ref(),
+        "Executable and arguments",
+        "example --stdio"
+    ));
+    assert!(click_label(server.upcast_ref(), "Save server"));
+    wait_for(|| !server.is_visible());
+    assert!(click_label(page, "example"));
+    let edit = record_editor("Edit server");
+    edit.close();
+    wait_for(|| !edit.is_visible());
+
+    assert!(!click_label(page, "Memory"));
+    settings.tabs.set_current_page(Some(0));
+    let page = workspace;
+    assert!(click_label(page, "Memory"));
+    assert!(find_widget::<gtk::TextView>(page).is_none());
+    assert!(click_label(page, "Add memory"));
+    let memory = record_editor("Add memory");
+    find_widget::<gtk::TextView>(memory.upcast_ref())
+        .unwrap()
+        .buffer()
+        .unwrap()
+        .set_text("Remember the editor test");
+    assert!(click_label(memory.upcast_ref(), "Save memory"));
+    wait_for(|| !memory.is_visible());
+    let search = find_widget::<gtk::Entry>(page).unwrap();
+    search.set_text("missing result");
+    assert!(!click_label(page, "Remember the editor test"));
+    search.set_text("editor test");
+    assert!(click_label(page, "Remember the editor test"));
+    let edit = record_editor("Edit memory");
+    find_widget::<gtk::TextView>(edit.upcast_ref())
+        .unwrap()
+        .buffer()
+        .unwrap()
+        .set_text("Updated editor test");
+    assert!(click_label(edit.upcast_ref(), "Save memory"));
+    wait_for(|| !edit.is_visible());
+    assert_eq!(
+        find_widget::<gtk::Entry>(page).unwrap().text(),
+        "editor test"
+    );
+    assert!(click_label(page, "Updated editor test"));
+    let edit = record_editor("Edit memory");
+    find_widget::<gtk::TextView>(edit.upcast_ref())
+        .unwrap()
+        .buffer()
+        .unwrap()
+        .set_text("Cancel this");
+    assert!(click_label(edit.upcast_ref(), "Cancel"));
+    wait_for(|| !edit.is_visible());
+    assert!(click_label(page, "Updated editor test"));
+    let edit = record_editor("Edit memory");
+    glib::idle_add_local_once(|| {
+        let confirm = gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|window| window.downcast::<gtk::MessageDialog>().ok())
+            .find(|dialog| dialog.is_visible())
+            .unwrap();
+        confirm.response(gtk::ResponseType::Accept);
+    });
+    assert!(click_label(edit.upcast_ref(), "Delete memory"));
+    wait_for(|| !edit.is_visible());
+    assert!(
+        history::History::open(&app.data)
+            .unwrap()
+            .0
+            .query("SELECT id FROM notes WHERE body LIKE '%editor test'", &[])
+            .unwrap()
+            .is_empty()
+    );
+}
+
+fn native_workspace(app: &Rc<App>, folder: &Path) {
+    use crate::workspace::{MAIN, Policy, Project, Provider, Workspace};
+    use serde_json::{Value, json};
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+    };
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut agent = Agent::from(Profile::Native);
+    agent.options.provider = "fixture".into();
+    agent.options.model = "main".into();
+    let mut w = Workspace {
+        profile: agent.id.clone(),
+        ..Default::default()
+    };
+    w.providers.insert(
+        "fixture".into(),
+        Provider {
+            name: "fixture".into(),
+            url: format!("http://{}/v1", server.local_addr().unwrap()),
+            secret: String::new(),
+        },
+    );
+    w.permissions.insert("create_chat".into(), Policy::Ask);
+    w.projects.insert(
+        folder.into(),
+        Project {
+            profile: agent.id.clone(),
+            model: "worker".into(),
+            instructions: "worker rules".into(),
+            ..Default::default()
+        },
+    );
+    w.save(&app.config).unwrap();
+    Agent::save(&app.config, &[agent]).unwrap();
+    app.refresh_profiles();
+    app.open_settings(false);
+    assert_eq!(app.ui.settings.tabs.current_page(), Some(0));
+    let page = &app.ui.settings.workspace.page;
+    let permissions = find_widget::<gtk::Revealer>(page.upcast_ref()).unwrap();
+    assert!(!permissions.reveals_child());
+    assert!(click_label(page.upcast_ref(), "Tool permissions"));
+    assert!(permissions.reveals_child());
+    assert!(click_label(page.upcast_ref(), "Tool permissions"));
+    assert!(!permissions.reveals_child());
+    settings_records(app);
+    for section in [
+        "Projects",
+        "Instructions",
+        "Context",
+        "Usage & diagnostics",
+        "Orchestrator",
+    ] {
+        assert!(click_label(page.upcast_ref(), section));
+    }
+    app.close_settings();
+    let path = folder.to_path_buf();
+    let fixture = thread::spawn(move || {
+        for i in 0..4 {
+            let (mut conn, _) = server.accept().unwrap();
+            let mut reader = BufReader::new(&mut conn);
+            let mut len = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = line.to_lowercase().strip_prefix("content-length: ") {
+                    len = v.trim().parse().unwrap()
+                }
+            }
+            let mut data = vec![0; len];
+            reader.read_exact(&mut data).unwrap();
+            let req: Value = serde_json::from_slice(&data).unwrap();
+            let msgs = &req["messages"];
+            let response = if i == 0 {
+                assert_eq!(req["model"], "main");
+                assert!(
+                    msgs[0]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("coordinate work")
+                );
+                let args = json!({"project":path,"message":"Test assignment"}).to_string();
+                let msg = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"first","function":{"name":"ryn_create_","arguments":""}}]}}]});
+                let rest = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"chat","arguments":args}}]},"finish_reason":"tool_calls"}]});
+                format!("data: {msg}\n\ndata: {rest}\n\ndata: [DONE]\n\n")
+            } else {
+                let text = match req["model"].as_str().unwrap() {
+                    "worker" => {
+                        assert!(
+                            msgs[0]["content"]
+                                .as_str()
+                                .unwrap()
+                                .contains("worker rules")
+                        );
+                        assert_eq!(msgs[1]["content"], "Test assignment");
+                        "Work done"
+                    }
+                    "main" => {
+                        assert_eq!(msgs[3]["role"], "tool");
+                        assert!(msgs[3]["content"].as_str().unwrap().contains("Working"));
+                        "Assigned"
+                    }
+                    "switched" => {
+                        assert!(
+                            msgs.as_array()
+                                .unwrap()
+                                .iter()
+                                .any(|m| m["content"] == "Assigned")
+                        );
+                        "Continued"
+                    }
+                    _ => panic!(),
+                };
+                let msg = json!({"choices":[{"delta":{"content":text},"finish_reason":"stop"}],"usage":{"total_tokens":40}});
+                format!("data: {msg}\n\ndata: [DONE]\n\n")
+            };
+            write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{response}",response.len()).unwrap();
+        }
+    });
+    app.ui.orchestrator.emit_clicked();
+    let parent = app.chats.borrow()[MAIN].clone();
+    glib::timeout_add_local(Duration::from_millis(20), move || {
+        for window in gtk::Window::list_toplevels() {
+            if let Ok(dialog) = window.downcast::<gtk::Dialog>()
+                && dialog.title().as_deref() == Some("Review agent request")
+            {
+                dialog.response(gtk::ResponseType::Accept);
+                return glib::ControlFlow::Break;
+            }
+        }
+        glib::ControlFlow::Continue
+    });
+    app.ask(&parent, "Delegate this".into()).unwrap();
+    wait_for(|| app.chats.borrow().values().all(|c| !c.busy()));
+    let db = history::History::open(&app.data).unwrap();
+    assert_eq!(db.read(MAIN).unwrap().last().unwrap().text, "Assigned");
+    let tasks = app.visible_tasks(&db, &w).unwrap();
+    assert_eq!(tasks[0][3], "Completed");
+    let worker = app.restore(&tasks[0][0]).unwrap();
+    app.focus_chat(&worker);
+    assert!(worker.page.is_child_visible());
+    app.dismiss_chat(&worker);
+    app.focus_chat(&parent);
+    app.open_settings(false);
+    assert_eq!(app.ui.settings.tabs.current_page(), Some(0));
+    assert!(!parent.busy());
+    assert!(fill(page.upcast_ref(), "Use profile model", "switched"));
+    let monitor = find_widget::<gtk::Switch>(page.upcast_ref()).unwrap();
+    monitor.set_active(false);
+    let instructions = find_widget::<gtk::TextView>(page.upcast_ref()).unwrap();
+    instructions.buffer().unwrap().set_text("Draft");
+    assert!(click_label(page.upcast_ref(), "Restore default"));
+    assert!(click_label(page.upcast_ref(), "Orchestrator"));
+    assert!(click_label(page.upcast_ref(), "Save changes"));
+    app.close_settings();
+    let saved = Workspace::load(&app.config).unwrap();
+    assert_eq!(saved.model, "switched");
+    assert_eq!(saved.role, workspace::ROLE);
+    assert!(!saved.monitor && saved.notify);
+    assert_ne!(app.chats.borrow()[MAIN].page, parent.page);
+    let parent = app.chats.borrow()[MAIN].clone();
+    app.ask(&parent, "Continue".into()).unwrap();
+    wait_for(|| !parent.busy());
+    assert_eq!(db.read(MAIN).unwrap().last().unwrap().text, "Continued");
+    fixture.join().unwrap();
 }
