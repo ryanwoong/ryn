@@ -108,6 +108,7 @@ pub struct View {
     pub preferences: Button,
     pub profile: Button,
     pub start: Button,
+    pub start_with: Button,
 }
 
 impl View {
@@ -132,6 +133,8 @@ impl View {
     }
 
     pub fn set_profile(&self, profile: Option<&Agent>) {
+        self.start_with.set_no_show_all(true);
+        self.start_with.set_visible(profile.is_some());
         self.profile.set_no_show_all(true);
         self.profile.set_visible(profile.is_some());
         if let Some(child) = self.profile.child() {
@@ -153,7 +156,7 @@ impl View {
             name.set_max_width_chars(23);
             name.set_ellipsize(gtk::pango::EllipsizeMode::End);
             row.add(&name);
-            row.add(&icon(Chevron, 16));
+            row.add(&icon(Icon::Settings, 16));
             self.profile.add(&row);
             row.show_all();
             action.add(&label("Start chat", "start-label"));
@@ -294,6 +297,11 @@ impl View {
         let profile = styled(Button::new(), "current-profile");
         profile.set_tooltip_text(Some("Change default agent profile"));
         launch.add(&profile);
+        let start_with = button("current-profile", &icon(Chevron, 16));
+        start_with.set_tooltip_text(Some(
+            "Start with another profile or change project defaults",
+        ));
+        launch.add(&start_with);
         let start = styled(Button::new(), "start");
         launch.pack_end(&start, false, false, 0);
         composer.add(&launch);
@@ -333,6 +341,7 @@ impl View {
             settings,
             profile,
             start,
+            start_with,
         }
     }
 }

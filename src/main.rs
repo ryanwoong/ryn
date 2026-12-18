@@ -180,6 +180,11 @@ impl App {
                 }
             }
         }));
+        ui.start_with.connect_clicked(clone!(@weak app => move |b| {
+            if let Err(e) = app.launch_menu(b) {
+                app.error(&e)
+            }
+        }));
         ui.shell
             .connect_clicked(clone!(@weak app => move |_| app.launch(Profile::Shell.into())));
         ui.window.connect_key_press_event(
@@ -479,6 +484,34 @@ impl App {
         }
     }
 
+    fn launch_menu(self: &Rc<Self>, b: &gtk::Button) -> workspace::Result<()> {
+        let w = workspace::Workspace::load(&self.config)?;
+        let folder = self
+            .folder
+            .borrow()
+            .clone()
+            .ok_or("Open a project first.")?;
+        let menu = gtk::Menu::new();
+        let agents = self.agents.borrow();
+        let app = self;
+        for agent in agents.iter() {
+            let Ok(selected) = w.resolve(&agents, Some(&folder), &agent.id, "") else {
+                continue;
+            };
+            let item = gtk::MenuItem::with_label(&format!("Start with {}", agent.name));
+            item.connect_activate(clone!(@weak app=>move |_|app.launch(selected.clone())));
+            menu.append(&item);
+        }
+        let project = gtk::MenuItem::with_label("Project defaults…");
+        project.connect_activate(clone!(@weak app => move |_| {
+            app.open_workspace_settings(preferences::Section::Projects, &folder.to_string_lossy());
+        }));
+        menu.append(&project);
+        menu.show_all();
+        menu.popup_at_widget(b, gdk::Gravity::SouthWest, gdk::Gravity::NorthWest, None);
+        Ok(())
+    }
+
     fn launch(self: &Rc<Self>, profile: Agent) {
         let folder = self.folder.borrow().clone();
         let Some(folder) = folder.filter(|path| self.registered(path)) else {
@@ -505,6 +538,7 @@ impl App {
         if !self.ui.start.is_sensitive() {
             return;
         }
+        self.ui.start_with.set_sensitive(false);
         self.ui.start.set_sensitive(false);
         self.ui.shell.set_sensitive(false);
         let loading = transitions::busy("Launching…");
@@ -527,6 +561,7 @@ impl App {
             .await;
             let Some(app) = weak.upgrade() else { return };
             app.ui.composer.remove(&loading);
+            app.ui.start_with.set_sensitive(true);
             app.ui.start.set_sensitive(true);
             app.ui.shell.set_sensitive(true);
             match result {
