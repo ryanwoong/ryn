@@ -1,0 +1,122 @@
+use crate::{
+    icons::{Icon, icon},
+    view::{button, clipped, label, styled, tool},
+};
+use gtk::{
+    Align, Box, Button,
+    Orientation::{Horizontal, Vertical},
+    prelude::*,
+};
+
+pub struct Landing {
+    pub page: Box,
+    pub add: Button,
+    list: Box,
+    pub sidebar: Box,
+    pub quick_add: Button,
+    links: Box,
+    intro: Box,
+    collection: Box,
+    placeholder: gtk::Label,
+}
+
+impl Landing {
+    pub fn new() -> Self {
+        let page = styled(Box::new(Vertical, 0), "landing");
+        page.set_valign(Align::Center);
+        page.set_halign(Align::Center);
+        let intro = Box::new(Vertical, 0);
+        intro.add(&icon(Icon::Welcome, 130));
+        let title = styled(label("Welcome to ryn", "heading"), "welcome");
+        title.set_halign(Align::Center);
+        intro.add(&title);
+        let subtitle = label(
+            "Add a project folder to start chatting with your agents.",
+            "subtitle",
+        );
+        subtitle.set_halign(Align::Center);
+        intro.add(&subtitle);
+        page.add(&intro);
+
+        let collection = Box::new(Vertical, 0);
+        collection.add(&label("Your projects", "heading"));
+        collection.add(&label("Choose a project to start a new chat.", "subtitle"));
+        let list = styled(Box::new(Vertical, 8), "project-list");
+        let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroll.set_max_content_height(316);
+        scroll.set_propagate_natural_height(true);
+        scroll.add(&list);
+        collection.add(&scroll);
+        page.add(&collection);
+        let action = Box::new(Horizontal, 9);
+        action.add(&icon(Icon::Plus, 18));
+        action.add(&label("Add project", "start-label"));
+        let add = styled(button("start", &action), "add");
+        add.set_halign(Align::Center);
+        page.add(&add);
+
+        let sidebar = Box::new(Vertical, 2);
+        let heading = styled(Box::new(Horizontal, 0), "project-header");
+        heading.pack_start(&label("Projects", "section"), true, true, 0);
+        let quick_add = tool(Icon::Plus, "Add project (Ctrl+Shift+O)");
+        heading.add(&quick_add);
+        sidebar.add(&heading);
+        let placeholder = label("No projects yet", "placeholder");
+        sidebar.add(&placeholder);
+        let links = Box::new(Vertical, 2);
+        sidebar.add(&links);
+        Self {
+            page,
+            add,
+            list,
+            sidebar,
+            quick_add,
+            links,
+            intro,
+            collection,
+            placeholder,
+        }
+    }
+
+    pub fn reset(&self, empty: bool) {
+        for child in self.list.children() {
+            self.list.remove(&child);
+        }
+        for child in self.links.children() {
+            self.links.remove(&child);
+        }
+        self.intro.set_visible(empty);
+        self.placeholder.set_visible(empty);
+        self.collection.set_visible(!empty);
+        self.add
+            .set_halign(if empty { Align::Center } else { Align::Start });
+    }
+
+    pub fn append(&self, name: &str, path: &str) -> (Button, Button, Button) {
+        let shortcut = Box::new(Horizontal, 10);
+        shortcut.add(&icon(Icon::Folder, 18));
+        shortcut.add(&clipped(name, "project-title"));
+        let side = button("project-link", &shortcut);
+        side.set_tooltip_text(Some(path));
+        self.links.add(&side);
+        side.show_all();
+
+        let row = styled(Box::new(Horizontal, 0), "project-row");
+        let content = Box::new(Horizontal, 14);
+        content.add(&icon(Icon::Folder, 22));
+        let text = Box::new(Vertical, 3);
+        text.set_valign(Align::Center);
+        text.add(&clipped(name, "profile-name"));
+        text.add(&clipped(path, "muted"));
+        content.add(&text);
+        let open = button("project-open", &content);
+        open.set_tooltip_text(Some(path));
+        row.pack_start(&open, true, true, 0);
+        let remove = tool(Icon::Close, "Remove from ryn");
+        row.add(&remove);
+        self.list.add(&row);
+        row.show_all();
+        (side, open, remove)
+    }
+}
