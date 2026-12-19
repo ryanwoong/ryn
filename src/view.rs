@@ -137,16 +137,8 @@ pub struct View {
     pub setup_profile: Button,
     pub archive: Box,
     pub pages: gtk::Stack,
-    pub composer: Box,
-    composer_hint: Label,
-    pub choose: Button,
-    pub path: Label,
     pub settings: Settings,
     pub preferences: Button,
-    pub profile: Button,
-    pub selector: std::rc::Rc<crate::chats::Selector>,
-    pub start: Button,
-    pub start_with: Button,
 }
 
 impl View {
@@ -168,46 +160,6 @@ impl View {
         self.theme_switch.add(&glyph);
         glyph.show();
         self.theme_switch.set_tooltip_text(Some(hint));
-    }
-
-    pub fn set_profile(&self, profile: Option<&Agent>) {
-        self.selector.reset(profile);
-        self.start_with.set_no_show_all(true);
-        self.start_with.set_visible(profile.is_some());
-        self.profile.set_no_show_all(true);
-        self.profile.set_visible(profile.is_some());
-        if let Some(child) = self.profile.child() {
-            self.profile.remove(&child);
-        }
-        if let Some(child) = self.start.child() {
-            self.start.remove(&child);
-        }
-        let action = Box::new(Horizontal, 8);
-        action.set_halign(Align::Center);
-        if let Some(profile) = profile {
-            self.composer_hint
-                .set_text("Start a session with your selected agent.");
-            self.profile
-                .set_tooltip_text(Some(&format!("Change default profile ({})", profile.name)));
-            let row = Box::new(Horizontal, 9);
-            row.add(&agent(profile.kind, 16));
-            let name = label(&profile.name, "profile-name");
-            name.set_max_width_chars(23);
-            name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            row.add(&name);
-            row.add(&icon(Icon::Settings, 13));
-            self.profile.add(&row);
-            row.show_all();
-            action.add(&label("Start chat", "start-label"));
-            action.add(&icon(Arrow, 17));
-        } else {
-            self.composer_hint
-                .set_text("Create an agent profile to start your first chat.");
-            action.add(&icon(Plus, 17));
-            action.add(&label("New profile", "start-label"));
-        }
-        self.start.add(&action);
-        action.show_all();
     }
 
     pub fn new(data: &std::path::Path) -> Self {
@@ -238,7 +190,7 @@ impl View {
         let folder_name = label("", "muted");
         folder_name.set_ellipsize(gtk::pango::EllipsizeMode::End);
         folder_name.set_max_width_chars(24);
-        let page_title = label("New chat", "crumb-title");
+        let page_title = label("Home", "crumb-title");
         page_title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         page_title.set_max_width_chars(32);
         let project_crumb = Box::new(Horizontal, 10);
@@ -307,37 +259,6 @@ impl View {
         pages.add(&main_setup);
         let archive = styled(Box::new(Vertical, 16), "archive");
         pages.add(&archive);
-        let composer = styled(Box::new(Vertical, 0), "composer");
-        composer.set_halign(Align::Center);
-        composer.set_valign(Align::Center);
-        composer.add(&label("New chat", "heading"));
-        let composer_hint = label("", "subtitle");
-        composer.add(&composer_hint);
-        composer.add(&label("Project folder", "field"));
-        let directory = Box::new(Horizontal, 12);
-        directory.add(&icon(Folder, 19));
-        let path = clipped("", "path");
-        directory.add(&path);
-        directory.add(&label("Switch project", "change"));
-        let choose = button("choose", &directory);
-        composer.add(&choose);
-        let launch = styled(Box::new(Horizontal, 12), "launch");
-        let profile = styled(Button::new(), "current-profile");
-        profile.set_tooltip_text(Some("Change default agent profile"));
-        profile.set_valign(Align::Center);
-        launch.add(&profile);
-        let start_with = button("current-profile", &icon(Chevron, 16));
-        start_with.show_all();
-        start_with.set_tooltip_text(Some("Choose another profile or change project defaults"));
-        start_with.set_valign(Align::Center);
-        launch.add(&start_with);
-        let start = styled(Button::new(), "start");
-        launch.pack_end(&start, false, false, 0);
-        composer.add(&launch);
-        let selector = crate::chats::Selector::new();
-        selector.row.set_margin_top(6);
-        composer.add(&selector.row);
-        pages.add(&composer);
         body.pack_start(&pages, true, true, 0);
         let workspace = dialog_layer(&body);
         window.add(&workspace);
@@ -360,16 +281,8 @@ impl View {
             archive,
             project_crumb,
             pages,
-            composer,
-            composer_hint,
-            choose,
-            path,
             preferences,
             settings,
-            profile,
-            selector,
-            start,
-            start_with,
         }
     }
 }

@@ -613,7 +613,6 @@ impl App {
             return Err("Stop the current orchestrator turn first.".into());
         }
         w.save(&self.config)?;
-        self.refresh_defaults();
         if let Some(c) = previous
             && !c.busy()
             && w.resolve(&self.agents.borrow(), None, "", "").ok().as_ref()

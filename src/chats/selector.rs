@@ -3,7 +3,7 @@ use crate::{
     dialogs::Choices,
     runtime::models::{self, Catalog},
 };
-use std::{cell::Cell, rc::Weak};
+use std::cell::Cell;
 
 #[derive(Clone, Default, PartialEq)]
 struct Selection {
@@ -27,7 +27,6 @@ pub struct Selector {
     selected: RefCell<Selection>,
     catalog: RefCell<Option<Catalog>>,
     generation: Cell<u64>,
-    one_off: RefCell<String>,
 }
 
 fn caption(button: &gtk::Button, title: &str, detail: &str, glyph: Option<Icon>) {
@@ -66,7 +65,7 @@ fn effort_label(level: &str) -> String {
 }
 
 impl Selector {
-    pub fn new() -> Rc<Self> {
+    pub fn new(agent: &Agent) -> Rc<Self> {
         let row = gtk::Box::new(Horizontal, 2);
         let model = styled(gtk::Button::new(), "chat-choice");
         let effort = styled(gtk::Button::new(), "chat-choice");
@@ -74,46 +73,16 @@ impl Selector {
         row.add(&effort);
         row.show_all();
         row.set_no_show_all(true);
-        Rc::new(Self {
+        let selector = Rc::new(Self {
             row,
             model,
             effort,
-            selected: Default::default(),
+            selected: RefCell::new(Selection::from_agent(agent)),
             catalog: Default::default(),
             generation: Default::default(),
-            one_off: Default::default(),
-        })
-    }
-
-    pub fn reset(&self, agent: Option<&Agent>) {
-        self.generation.set(self.generation.get() + 1);
-        self.catalog.take();
-        self.row.hide();
-        self.one_off.take();
-        if let Some(agent) = agent.filter(|a| a.kind.supports_chat()) {
-            self.selected.replace(Selection::from_agent(agent));
-            self.update();
-            self.row.show();
-        }
-    }
-
-    pub fn select_profile(&self, id: &str) {
-        self.one_off.replace(id.into());
-    }
-
-    pub fn launch_agent(&self, app: &App) -> Result<Agent> {
-        let profile = self.one_off.borrow();
-        let agent = if profile.is_empty() {
-            app.default_agent()?
-        } else {
-            Workspace::load(&app.config)?.resolve(
-                &app.agents.borrow(),
-                app.folder.borrow().as_deref(),
-                &profile,
-                "",
-            )?
-        };
-        Ok(self.apply(agent))
+        });
+        selector.update();
+        selector
     }
 
     pub fn apply(&self, mut agent: Agent) -> Agent {
@@ -169,31 +138,29 @@ impl Selector {
             .set_sensitive(!unsupported || !selected.effort.is_empty());
     }
 
-    pub fn connect(self: &Rc<Self>, app: &Rc<App>, chat: Option<&Rc<Chat>>) {
+    pub fn connect(self: &Rc<Self>, app: &Rc<App>, chat: &Rc<Chat>) {
         let selector = self;
         for (button, effort) in [(&self.model, false), (&self.effort, true)] {
-            let target = chat.map(Rc::downgrade);
-            button.connect_clicked(clone!(@weak app, @weak selector => move |button| {
-                let chat = target.as_ref().and_then(Weak::upgrade);
-                if target.is_some() && chat.is_none() { return; }
-                let menu = Rc::new(Choices::new(button));
-                menu.popup.set_position(gtk::PositionType::Top);
-                menu.popup.style_context().add_class("chat-menu");
-                if let Err(e) = selector.load(&app, chat.as_ref(), Some((menu.clone(), effort))) {
-                    app.error(&e);
-                    return;
-                }
-                menu.open();
-            }));
+            button.connect_clicked(
+                clone!(@weak app, @weak selector, @weak chat => move |button| {
+                    let menu = Rc::new(Choices::new(button));
+                    menu.popup.set_position(gtk::PositionType::Top);
+                    menu.popup.style_context().add_class("chat-menu");
+                    if let Err(e) = selector.load(&app, &chat, Some((menu.clone(), effort))) {
+                        app.error(&e);
+                        return;
+                    }
+                    menu.open();
+                }),
+            );
         }
-        if let Some(c) = chat
-            && c.agent.custom.is_none()
-            && matches!(c.agent.kind, Profile::Codex | Profile::Claude)
+        if chat.agent.custom.is_none()
+            && matches!(chat.agent.kind, Profile::Codex | Profile::Claude)
         {
             self.row
-                .connect_map(clone!(@weak app, @weak selector, @weak c => move |_| {
+                .connect_map(clone!(@weak app, @weak selector, @weak chat => move |_| {
                     if selector.catalog.borrow().is_none() {
-                        let _ = selector.load(&app,Some(&c),None);
+                        let _ = selector.load(&app, &chat, None);
                     }
                 }));
         }
@@ -202,21 +169,15 @@ impl Selector {
     fn load(
         self: &Rc<Self>,
         app: &Rc<App>,
-        chat: Option<&Rc<Chat>>,
+        chat: &Rc<Chat>,
         popup: Option<(Rc<Choices>, bool)>,
     ) -> Result<()> {
-        let agent = match chat {
-            Some(c) => c.selected_agent(),
-            None => self.launch_agent(app)?,
-        };
-        let main = chat.is_some_and(|c| c.id == MAIN);
-        let folder = match chat {
-            Some(c) => c
-                .folder
-                .clone()
-                .unwrap_or_else(|| app.data.join("orchestrator")),
-            None => app.folder.borrow().clone().ok_or("Open a project first.")?,
-        };
+        let agent = chat.selected_agent();
+        let main = chat.id == MAIN;
+        let folder = chat
+            .folder
+            .clone()
+            .unwrap_or_else(|| app.data.join("orchestrator"));
         let w = Workspace::load(&app.config)?;
         let provider = w.providers.get(&agent.options.provider).cloned();
         let name = if agent.kind == Profile::Native {
@@ -235,18 +196,16 @@ impl Selector {
             .find(|a| a.id == agent.id)
             .map(Selection::from_agent)
             .ok_or("Profile not found.")?;
-        let target = chat.map(Rc::downgrade);
+        let target = Rc::downgrade(chat);
         let selector = self;
         let render = clone!(@weak app, @weak selector, @strong popup => move |error: Option<String>| {
             if let Some((menu,effort)) = &popup {
                 let changed = clone!(@weak app, @weak selector, @strong target => move |selection: Selection| {
-                    if let Some(target) = &target {
-                        let Some(c) = target.upgrade() else { return };
-                        if let Err(e) = c.save_selection(&app, &selection) {
-                            return app.error(&e);
-                        }
-                        c.entry.grab_focus();
+                    let Some(c) = target.upgrade() else { return };
+                    if let Err(e) = c.save_selection(&app, &selection) {
+                        return app.error(&e);
                     }
+                    c.entry.grab_focus();
                     selector.selected.replace(selection);
                     selector.update();
                 });

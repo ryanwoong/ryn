@@ -106,22 +106,24 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     assert!(!config.join("projects.json").exists());
     let initial = project.path().canonicalize().unwrap();
     app.add_project(&initial);
-    assert!(app.ui.composer.is_child_visible());
-    assert!(app.ui.project_crumb.is_visible());
-    assert_eq!(app.folder.borrow().as_ref(), Some(&initial));
-    app.ui.choose.emit_clicked();
+    assert!(app.ui.landing.page.is_child_visible());
+    assert!(!has_label(app.ui.pages.upcast_ref(), "Start chat"));
+    assert!(!app.ui.project_crumb.is_visible());
+    let link = app.project_links.borrow()[0].1.folder.clone();
+    let toggle = link.downcast_ref::<gtk::ToggleButton>().unwrap();
+    assert!(toggle.is_active());
+    link.emit_clicked();
+    assert!(!toggle.is_active());
     assert!(app.ui.landing.page.is_child_visible());
     assert!(app.folder.borrow().is_none());
-    let link = app.project_links.borrow()[0].1.folder.clone();
-    link.emit_clicked();
-    assert!(app.ui.composer.is_child_visible());
     assert_eq!(app.theme.get(), Theme::Light);
     let settings = &app.ui.settings;
     assert!(app.agents.borrow().is_empty());
-    assert!(!app.ui.profile.is_visible());
-    app.ui.start.emit_clicked();
+    let plus = app.project_links.borrow()[0].1.home_new_chat.clone();
+    plus.grab_focus();
+    plus.emit_clicked();
     assert!(settings.modal.is_open());
-    assert!(!app.ui.start.is_sensitive());
+    assert!(!plus.is_sensitive());
     let panel = &settings.profiles;
     assert_eq!(settings.tabs.current_page(), Some(1));
     let editor = record_editor("Add profile");
@@ -181,7 +183,7 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     assert!(!settings.modal.is_open());
     assert_eq!(
         app.ui.window.focused_widget().as_ref(),
-        Some(app.ui.start.upcast_ref())
+        Some(plus.upcast_ref())
     );
     assert!(!config.join("profiles.json").exists());
 
@@ -225,7 +227,6 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     ));
     assert_eq!(Agent::load(&config).unwrap()[0].name, "Personal");
     settings.close.emit_clicked();
-    assert!(app.ui.profile.is_visible());
     let script = r#"
         test -t 0 && test -t 1 || exit 2
         touch ready
@@ -289,7 +290,23 @@ fn four_interactive_terminals_keep_separate_working_directories() {
             .iter()
             .any(|s| s.id == 2 && s.live.get())
     );
+    let work = app.project_links.borrow()[2].1.folder.clone();
+    let work_group = session_group(&app.sessions.borrow()[1].row);
+    let active_group = session_group(&app.sessions.borrow()[3].row);
+    let active_page = app.ui.pages.visible_child();
+    work.emit_clicked();
+    assert!(!work_group.reveals_child());
+    assert!(active_group.reveals_child());
+    assert_eq!(app.ui.pages.visible_child(), active_page);
+    assert_eq!(
+        app.folder.borrow().as_deref(),
+        Some(project.path().join("Secondary").as_path())
+    );
+    app.refresh_projects();
+    assert!(!work_group.reveals_child());
     app.go_home();
+    app.project_links.borrow()[2].1.home_folder.emit_clicked();
+    assert!(work_group.reveals_child());
     assert!(app.ui.landing.page.is_child_visible());
     for session in app.sessions.borrow().iter() {
         assert_session_folder(&session.row, &folder_name(&session.folder));
@@ -297,14 +314,9 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     app.remove_project(&project.path().join("Codex"));
     assert_session_folder(&app.sessions.borrow()[0].row, "Codex");
     assert_eq!(app.sessions.borrow().len(), 4);
-    app.show(Some(1));
+    app.show_session(1);
     assert!(!app.ui.shell.is_visible());
-    app.project_options(&initial);
-    assert_eq!(app.folder.borrow().as_ref(), Some(&initial));
-    assert!(app.ui.composer.is_child_visible());
-    assert!(app.ui.start_with.child().unwrap().is_visible());
-    app.show(Some(4));
-    wait_for(|| !app.ui.composer.is_child_visible());
+    app.show_session(4);
     assert!(app.ui.shell.is_visible());
     let focus = app.ui.window.focused_widget();
     app.key_press(gdk::keys::constants::comma, gdk::ModifierType::CONTROL_MASK);
@@ -315,7 +327,7 @@ fn four_interactive_terminals_keep_separate_working_directories() {
         gdk::keys::constants::N,
         gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK,
     );
-    assert!(!app.ui.composer.is_child_visible());
+    assert_eq!(app.ui.pages.visible_child(), active_page);
     app.edit_agent(Some(0));
     let editor = record_editor("Edit profile").upcast::<gtk::Widget>();
     find_widget::<gtk::Entry>(&editor)
@@ -330,7 +342,7 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     assert_eq!(app.theme.get(), Theme::Dark);
     assert_eq!(theme::Appearance::load(&config), theme::Appearance::Dark);
     for session in app.sessions.borrow().iter().rev() {
-        app.show(Some(session.id));
+        app.show_session(session.id);
         assert!(session.page.is_child_visible());
         assert!(session.live.get());
         let input = format!("{}\n", session.title);
@@ -394,8 +406,7 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     assert_eq!(views.visible_child_name().as_deref(), Some("detail"));
     settings.close.emit_clicked();
     assert!(!settings.modal.is_open());
-    app.project_options(&initial);
-    app.ui.profile.emit_clicked();
+    app.open_settings(true);
     assert_eq!(settings.tabs.current_page(), Some(1));
     app.edit_agent(Some(0));
     let editor = record_editor("Edit profile").upcast::<gtk::Widget>();
@@ -419,18 +430,18 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     );
     settings.close.emit_clicked();
     app.go_home();
-    app.open_project(&initial);
+    app.project_links.borrow()[0].1.folder.emit_clicked();
     assert!(app.sessions.borrow().is_empty());
     let plus = app.project_links.borrow()[0].1.home_new_chat.clone();
     plus.emit_clicked();
     wait_for(|| app.sessions.borrow().first().is_some_and(|s| !s.live.get()));
     app.go_home();
-    app.open_project(&initial);
+    let group = session_group(&app.sessions.borrow()[0].row);
+    assert!(group.reveals_child());
+    app.project_links.borrow()[0].1.folder.emit_clicked();
+    assert!(!group.reveals_child());
     assert_eq!(app.sessions.borrow().len(), 1);
-    assert_eq!(
-        app.ui.pages.visible_child().as_ref(),
-        Some(app.sessions.borrow()[0].page.upcast_ref())
-    );
+    assert!(app.ui.landing.page.is_child_visible());
     assert_eq!(
         fs::read_to_string(initial.join("launched")).unwrap(),
         "test passed"
@@ -487,7 +498,7 @@ fn custom_panels(app: &Rc<App>) {
         "Test request"
     ));
 
-    let choices = dialogs::Choices::new(&app.ui.choose);
+    let choices = dialogs::Choices::new(&app.ui.landing.add);
     let option = choices.add(icons::Icon::Folder, "Choose project");
     let clicked = Rc::new(Cell::new(false));
     option.connect_clicked(clone!(@strong clicked=>move |_|clicked.set(true)));
@@ -747,8 +758,15 @@ fn settings_records(app: &Rc<App>) {
     );
 }
 
+fn session_group(row: &gtk::Box) -> gtk::Revealer {
+    row.ancestor(gtk::Revealer::static_type())
+        .unwrap()
+        .downcast()
+        .unwrap()
+}
+
 fn assert_session_folder(row: &gtk::Box, folder: &str) {
-    let group = row.parent().unwrap();
+    let group = session_group(row).upcast::<gtk::Widget>();
     let links = group.parent().unwrap().downcast::<gtk::Box>().unwrap();
     let items = links.children();
     let index = items.iter().position(|child| child == &group).unwrap();
@@ -801,6 +819,15 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     let link = app.project_links.borrow()[0].1.folder.clone();
     link.emit_clicked();
     assert!(app.chats.borrow().is_empty());
+    let active_page = app.ui.pages.visible_child();
+    app.project_menu(&link, folder).unwrap();
+    let menu = gtk::grab_get_current().unwrap();
+    assert!(has_label(&menu, "Open terminal"));
+    assert!(has_label(&menu, "Project defaults…"));
+    assert!(has_label(&menu, &format!("New chat with {}", other.name)));
+    menu.downcast_ref::<gtk::Popover>().unwrap().popdown();
+    wait_for(|| !menu.is_mapped());
+    assert_eq!(app.ui.pages.visible_child(), active_page);
     let plus = app.project_links.borrow()[0].1.new_chat.clone();
     plus.emit_clicked();
     let direct = app.chats.borrow().values().next().unwrap().clone();
@@ -834,9 +861,17 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     );
     assert_eq!(next.folder, direct.folder);
     app.focus_chat(&direct);
-    app.go_home();
+    let group = session_group(&direct.row);
     link.emit_clicked();
+    assert!(!group.reveals_child());
+    wait_for(|| !direct.row.is_mapped() && !next.row.is_mapped());
+    assert_eq!(
+        app.ui.pages.visible_child().as_ref(),
+        Some(direct.page.upcast_ref())
+    );
     link.emit_clicked();
+    assert!(group.reveals_child());
+    wait_for(|| direct.row.is_mapped() && next.row.is_mapped());
     assert_eq!(app.chats.borrow().len(), 2);
     assert_eq!(
         app.ui.pages.visible_child().as_ref(),
@@ -858,7 +893,6 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
             .unwrap()
             .is_none()
     );
-    let group = next.row.parent().unwrap();
     app.dismiss_chat(&next);
     assert!(group.is_visible());
     app.dismiss_chat(&direct);

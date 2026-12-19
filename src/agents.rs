@@ -150,9 +150,6 @@ impl App {
             Ok(items) => items,
             Err(e) => return show_error(&panel.error, &e),
         };
-        if self.agents.borrow().first() != profiles.first() {
-            self.ui.set_profile(profiles.first());
-        }
         if profiles.is_empty() {
             let empty = styled(Box::new(Vertical, 8), "profiles-empty");
             for item in [
@@ -178,7 +175,6 @@ impl App {
             None
         };
         self.agents.replace(profiles);
-        self.refresh_defaults();
         for (index, agent) in self.agents.borrow().iter().enumerate() {
             let row = transitions::row(&self.profile_row(index, agent));
             panel.rows.add(&row);

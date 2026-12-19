@@ -16,7 +16,7 @@ use gtk::{
     glib::{self, clone},
     prelude::*,
 };
-pub use selector::Selector;
+use selector::Selector;
 use serde_json::json;
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 use tokio::sync::oneshot;
@@ -27,7 +27,6 @@ pub struct Chat {
     pub agent: Agent,
     pub delegated: bool,
     pub row: gtk::Box,
-    pub last_focus: std::cell::Cell<i64>,
     pub page: gtk::Box,
     profile: gtk::Button,
     selector: Rc<Selector>,
@@ -205,23 +204,6 @@ fn text_area(height: i32) -> (gtk::ScrolledWindow, gtk::TextView) {
     (scroll, view)
 }
 impl App {
-    pub fn default_agent(&self) -> Result<Agent> {
-        let folder = self.folder.borrow();
-        Workspace::load(&self.config)?.resolve(
-            &self.agents.borrow(),
-            Some(folder.as_deref().unwrap_or(std::path::Path::new(""))),
-            "",
-            "",
-        )
-    }
-    pub fn refresh_defaults(&self) {
-        self.ui.set_profile(
-            self.default_agent()
-                .ok()
-                .as_ref()
-                .or(self.agents.borrow().first()),
-        );
-    }
     pub fn open_main(self: &Rc<Self>) {
         let workspace = match Workspace::load(&self.config) {
             Ok(w) => w,
@@ -332,7 +314,6 @@ impl App {
     }
 
     pub fn focus_chat(&self, c: &Chat) {
-        c.last_focus.set(glib::monotonic_time());
         if c.id == MAIN {
             self.ui.window.set_urgency_hint(false);
         }
@@ -435,8 +416,7 @@ impl App {
         transcript.set_editable(false);
         transcript.set_cursor_visible(false);
         page.pack_start(&scroll, true, true, 0);
-        let selector = Selector::new();
-        selector.reset(Some(&agent));
+        let selector = Selector::new(&agent);
         let (composer, entry, send, cancel) = composer(&agent, &profile, &selector);
         let picker = Picker::new();
         page.add(&picker.scroll);
@@ -450,7 +430,6 @@ impl App {
             folder,
             agent,
             delegated,
-            last_focus: Default::default(),
             row,
             page,
             profile,
@@ -481,7 +460,7 @@ impl App {
             }));
         open.connect_clicked(clone!(@weak app,@weak c=>move |_|app.focus_chat(&c)));
         close.connect_clicked(clone!(@weak app, @weak c => move |_| app.end_chat(&c)));
-        c.selector.connect(app, Some(&c));
+        c.selector.connect(app, &c);
         Picker::connect(app, &c);
         c.send
             .connect_clicked(clone!(@weak app, @weak c => move |_| {

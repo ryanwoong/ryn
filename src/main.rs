@@ -49,7 +49,6 @@ struct Session {
     id: usize,
     folder: PathBuf,
     title: String,
-    last_focus: Cell<i64>,
     row: gtk::Box,
     page: gtk::Box,
     terminal: Terminal,
@@ -118,12 +117,10 @@ impl App {
         });
         app.ui.set_theme(app.theme.get());
         Self::connect(&app);
-        app.ui.set_profile(app.agents.borrow().first());
         app.ui.window.show_all();
-        app.refresh_defaults();
         app.ui.landing.reset(true);
         app.refresh_projects();
-        app.show(None);
+        app.go_home();
         app
     }
 
@@ -138,10 +135,7 @@ impl App {
                 if app.has_managed_profile() {
                     app.profile_menu(button, None);
                 } else {
-                    app.open_settings(true);
-                    if app.ui.settings.profiles.add.is_sensitive() {
-                        app.edit_agent(None);
-                    }
+                    app.create_profile();
                 }
             }));
         ui.toggle.connect_clicked(clone!(@weak app => move |_| {
@@ -151,44 +145,22 @@ impl App {
         }));
         ui.archive_button
             .connect_clicked(clone!(@weak app => move |_| app.show_archive()));
-        ui.choose
-            .connect_clicked(clone!(@weak app => move |_| app.go_home()));
         for button in [&ui.landing.add, &ui.landing.quick_add] {
             button.connect_clicked(clone!(@weak app => move |_| app.choose()));
         }
         let settings = &ui.settings;
         Self::connect_profiles(app);
-        for (button, profiles) in [(&ui.preferences, false), (&ui.profile, true)] {
-            button.set_focus_on_click(false);
-            button.connect_clicked(clone!(@weak app => move |_| app.open_settings(profiles)));
-        }
+        ui.preferences.set_focus_on_click(false);
+        ui.preferences
+            .connect_clicked(clone!(@weak app => move |_| app.open_settings(false)));
         settings
             .close
             .connect_clicked(clone!(@weak app => move |_| app.close_settings()));
         settings
             .modal
             .connect_dismiss(clone!(@weak app => move || app.close_settings()));
-        ui.selector.connect(app, None);
-        ui.start.connect_clicked(clone!(@weak app => move |_| {
-            if !app.agents.borrow().is_empty() {
-                match app.ui.selector.launch_agent(&app){
-                    Ok(agent)=>app.launch(agent),
-                    Err(error)=>app.error(&error)
-                }
-            } else {
-                app.open_settings(true);
-                if app.ui.settings.profiles.add.is_sensitive() {
-                    app.edit_agent(None);
-                }
-            }
-        }));
-        ui.start_with.connect_clicked(clone!(@weak app => move |b| {
-            if let Err(e) = app.launch_menu(b) {
-                app.error(&e)
-            }
-        }));
         ui.shell
-            .connect_clicked(clone!(@weak app => move |_| app.launch(Profile::Shell.into())));
+            .connect_clicked(clone!(@weak app => move |_| app.open_shell()));
         ui.window.connect_key_press_event(
             clone!(@weak app => @default-return Propagation::Proceed, move |_, event| {
                 app.key_press(event.keyval(), event.state())
@@ -251,7 +223,7 @@ impl App {
                     self.go_home();
                 }
             }
-            gdk::keys::constants::T => self.launch(Profile::Shell.into()),
+            gdk::keys::constants::T => self.open_shell(),
             gdk::keys::constants::W => {
                 let id = self
                     .sessions
@@ -306,7 +278,7 @@ impl App {
         match projects::add(&self.config, folder) {
             Ok(path) => {
                 self.refresh_projects();
-                self.open_project(&path);
+                self.focus_project(&path);
             }
             Err(error) => self.error(&format!("Could not add {} ({error})", folder.display())),
         }
@@ -335,21 +307,26 @@ impl App {
         links.clear();
         let app = self;
         for path in paths {
-            let name = folder_name(&path);
-            let link = landing.append(&name, &display_path(&path));
+            let link = landing.append(&path);
+            highlight(&link.row, self.folder.borrow().as_ref() == Some(&path));
             for button in [&link.new_chat, &link.home_new_chat] {
                 button.connect_clicked(
                     clone!(@weak app, @strong path => move |_| app.new_chat(&path)),
                 );
             }
+            let folder = &link.folder;
+            link.home_folder
+                .connect_clicked(clone!(@weak app, @weak folder => move |_| {
+                    if !app.ui.sidebar.reveals_child() {
+                        app.ui.toggle.emit_clicked();
+                    }
+                    folder.emit_clicked();
+                }));
             for button in [&link.folder, &link.home_folder] {
-                button.connect_clicked(
-                    clone!(@weak app, @strong path => move |_| app.open_project(&path)),
-                );
                 button.connect_button_press_event(
-                    clone!(@weak app, @strong path => @default-return Propagation::Proceed, move |_, event| {
+                    clone!(@weak app, @strong path => @default-return Propagation::Proceed, move |button, event| {
                         if event.button() == 3 {
-                            app.project_options(&path);
+                            if let Err(e) = app.project_menu(button, &path) { app.error(&e); }
                             return Propagation::Stop;
                         }
                         Propagation::Proceed
@@ -374,65 +351,41 @@ impl App {
             .any(|(path, _)| path == folder)
     }
 
-    fn open_project(&self, path: &Path) {
-        let chat = self
-            .chats
-            .borrow()
-            .values()
-            .filter(|c| c.folder.as_deref() == Some(path))
-            .max_by_key(|c| c.last_focus.get())
-            .cloned();
-        let terminal = self
-            .sessions
-            .borrow()
-            .iter()
-            .filter(|s| s.folder == path)
-            .map(|s| (s.last_focus.get(), s.id))
-            .max();
-        if let Some((time, id)) = terminal
-            && chat.as_ref().is_none_or(|c| time > c.last_focus.get())
+    fn focus_project(&self, path: &Path) {
+        self.ui.landing.expand(path);
+        if self.ui.landing.page.is_child_visible()
+            && let Some((_, link)) = self.project_links.borrow().iter().find(|(p, _)| p == path)
         {
-            self.show(Some(id));
-        } else if let Some(chat) = chat {
-            self.focus_chat(&chat);
-        } else {
-            self.project_options(path);
+            link.home_new_chat.grab_focus();
         }
     }
 
     fn new_chat(self: &Rc<Self>, path: &Path) {
-        if !path.is_dir() {
-            self.error(&format!(
-                "Cannot find {}. Check the folder or remove it from Home.",
-                path.display()
-            ));
+        if self.agents.borrow().is_empty() {
+            self.create_profile();
             return;
         }
         match workspace::Workspace::load(&self.config)
             .and_then(|w| w.resolve(&self.agents.borrow(), Some(path), "", ""))
         {
-            Ok(agent) => {
-                self.folder.replace(Some(path.to_owned()));
-                self.launch(agent);
-            }
-            Err(e) => {
-                self.project_options(path);
-                if !self.agents.borrow().is_empty() {
-                    self.error(&e);
-                }
-            }
+            Ok(agent) => self.launch(path, agent),
+            Err(e) => self.error(&e),
         }
     }
 
-    fn project_options(&self, path: &Path) {
-        self.folder.replace(Some(path.to_owned()));
-        transitions::enter(&self.ui.composer);
-        self.show(None);
+    fn create_profile(self: &Rc<Self>) {
+        self.open_settings(true);
+        if self.ui.settings.profiles.add.is_sensitive() {
+            self.edit_agent(None);
+        }
     }
 
     fn go_home(&self) {
         self.folder.replace(None);
-        self.show(None);
+        self.update_navigation(None);
+        self.ui.page_title.set_text("Home");
+        self.ui.pages.set_visible_child(&self.ui.landing.page);
+        self.ui.landing.add.grab_focus();
     }
 
     fn open_settings(self: &Rc<Self>, profiles: bool) {
@@ -491,36 +444,23 @@ impl App {
         }
         let Some(folder) = active.as_ref() else {
             ui.folder_name.set_text("");
-            ui.path.set_text("");
             return;
         };
+        self.ui.landing.expand(folder);
         ui.folder_name.set_text(&folder_name(folder));
         ui.folder_name
             .set_tooltip_text(Some(&folder.to_string_lossy()));
-        ui.path.set_text(&display_path(folder));
-        ui.choose.set_tooltip_text(Some(&folder.to_string_lossy()));
     }
 
-    fn show(&self, id: Option<usize>) {
+    fn show_session(&self, id: usize) {
         let sessions = self.sessions.borrow();
-        let session = sessions.iter().find(|s| Some(s.id) == id);
-        self.update_navigation(session);
-        let ui = &self.ui;
-        if let Some(s) = session {
-            s.last_focus.set(glib::monotonic_time());
-            ui.pages.set_visible_child(&s.page);
-            ui.page_title.set_text(&s.title);
-            s.terminal.widget().grab_focus();
-        } else if self.folder.borrow().is_some() {
-            self.refresh_defaults();
-            ui.pages.set_visible_child(&ui.composer);
-            ui.page_title.set_text("New chat");
-            ui.start.grab_focus();
-        } else {
-            ui.page_title.set_text("Home");
-            ui.pages.set_visible_child(&ui.landing.page);
-            ui.landing.add.grab_focus();
-        }
+        let Some(session) = sessions.iter().find(|s| s.id == id) else {
+            return;
+        };
+        self.update_navigation(Some(session));
+        self.ui.pages.set_visible_child(&session.page);
+        self.ui.page_title.set_text(&session.title);
+        session.terminal.widget().grab_focus();
     }
 
     fn close(self: &Rc<Self>, id: usize) {
@@ -581,60 +521,71 @@ impl App {
             self.show_archive();
         } else if active {
             if let Some(next) = next {
-                self.show(Some(next));
+                self.show_session(next);
             } else {
                 self.go_home();
             }
         }
     }
 
-    fn launch_menu(self: &Rc<Self>, b: &gtk::Button) -> workspace::Result<()> {
+    fn project_menu(self: &Rc<Self>, button: &gtk::Button, path: &Path) -> workspace::Result<()> {
         let w = workspace::Workspace::load(&self.config)?;
-        let folder = self
-            .folder
-            .borrow()
-            .clone()
-            .ok_or("Open a project first.")?;
-        let menu = dialogs::Choices::new(b);
+        let menu = dialogs::Choices::new(button);
         let agents = self.agents.borrow();
         let app = self;
+        let folder = path.to_path_buf();
         for agent in agents.iter() {
-            let Ok(selected) = w.resolve(&agents, Some(&folder), &agent.id, "") else {
+            let Ok(selected) = w.resolve(&agents, Some(path), &agent.id, "") else {
                 continue;
             };
-            let item = menu.add(icons::Icon::Agents, &format!("Use {}", agent.name));
-            item.connect_clicked(clone!(@weak app=>move |_| {
-                app.ui.set_profile(Some(&selected));
-                app.ui.selector.select_profile(&selected.id);
+            let item = menu.add(
+                icons::Icon::Agents,
+                &format!("New chat with {}", agent.name),
+            );
+            item.connect_clicked(clone!(@weak app, @strong folder => move |_| {
+                app.launch(&folder, selected.clone());
             }));
         }
-        let project = menu.add(icons::Icon::Settings, "Project defaults…");
-        project.connect_clicked(clone!(@weak app => move |_| {
-            app.open_workspace_settings(preferences::Section::Projects, &folder.to_string_lossy());
-        }));
+        menu.add(icons::Icon::Shell, "Open terminal")
+            .connect_clicked(clone!(@weak app, @strong folder => move |_| {
+                app.launch(&folder, Profile::Shell.into());
+            }));
+        menu.add(icons::Icon::Settings, "Project defaults…")
+            .connect_clicked(clone!(@weak app => move |_| {
+                app.open_workspace_settings(preferences::Section::Projects, &folder.to_string_lossy());
+            }));
         menu.open();
         Ok(())
     }
 
-    fn launch(self: &Rc<Self>, profile: Agent) {
+    fn open_shell(self: &Rc<Self>) {
         let folder = self.folder.borrow().clone();
-        let Some(folder) = folder.filter(|path| self.registered(path)) else {
-            self.go_home();
+        if let Some(path) = folder {
+            self.launch(&path, Profile::Shell.into());
+        }
+    }
+
+    fn launch(self: &Rc<Self>, path: &Path, profile: Agent) {
+        if !self.registered(path) {
             return;
-        };
+        }
+        if !path.is_dir() {
+            self.error(&format!(
+                "Cannot find {}. Check the folder or remove it from Home.",
+                path.display()
+            ));
+            return;
+        }
         if profile.kind == Profile::Native
             || (profile.options.managed && matches!(profile.kind, Profile::Claude | Profile::Codex))
         {
-            match self.managed(&workspace::uuid(), Some(folder), profile, false) {
+            match self.managed(&workspace::uuid(), Some(path.to_owned()), profile, false) {
                 Ok(chat) => self.focus_chat(&chat),
-                Err(e) => {
-                    self.show(None);
-                    self.error(&e);
-                }
+                Err(e) => self.error(&e),
             }
             return;
         }
-        self.launch_terminal(profile, folder, None);
+        self.launch_terminal(profile, path.to_owned(), None);
     }
 
     fn launch_terminal(
@@ -652,6 +603,7 @@ impl App {
         } else {
             String::new()
         };
+        self.folder.replace(Some(folder.clone()));
         self.update_navigation(None);
         let loading = transitions::busy("Launching…");
         self.ui.pages.add(&loading);
@@ -675,17 +627,17 @@ impl App {
                     Ok((profile, folder, Ok((launch, capture)))) if app.registered(&folder) => {
                         app.open_session(profile, folder, launch, capture)
                     }
-                    Ok((_, folder, Err(error))) => {
+                    Ok((_, _, Err(error))) => {
                         if restoring {
                             app.show_archive();
                             dialogs::restore_error(&app.ui.window, &error);
                         } else {
-                            app.project_options(&folder);
+                            app.go_home();
                             app.error(&error);
                         }
                     }
                     Err(_) => {
-                        app.show(None);
+                        app.go_home();
                         app.error("Could not prepare the session.");
                     }
                     _ => app.go_home(),
@@ -713,7 +665,7 @@ impl App {
         let (row, open, close) = view::session_row(&profile, &title, &state);
         self.ui.landing.add_session(&folder, &row);
         let app = self;
-        open.connect_clicked(clone!(@weak app => move |_|app.show(Some(id))));
+        open.connect_clicked(clone!(@weak app => move |_|app.show_session(id)));
         close.connect_clicked(clone!(@weak app => move |_|app.close(id)));
         let page = styled(gtk::Box::new(Vertical, 8), "page");
         let terminal = Terminal::new(self.theme.get());
@@ -780,14 +732,13 @@ impl App {
             id,
             folder,
             title,
-            last_focus: Cell::new(0),
             row,
             page,
             terminal,
             live,
             recorder,
         });
-        self.show(Some(id));
+        self.show_session(id);
     }
 }
 
@@ -813,7 +764,7 @@ fn main() {
     );
     if let Some(folder) = std::env::args_os().nth(1).map(PathBuf::from) {
         match folder.canonicalize() {
-            Ok(path) if app.registered(&path) => app.open_project(&path),
+            Ok(path) if app.registered(&path) => app.focus_project(&path),
             Ok(path) if path.is_dir() => {
                 if dialogs::add_project(&app.ui.window, &path) {
                     app.add_project(&path);
