@@ -1020,6 +1020,29 @@ window.ryn decoration {
 .ryn.record-dialog .actions .error {
   color: @ryn_danger;
 }
+popover.ryn-choices {
+  padding: 6px;
+  color: @ryn_text;
+  background: @ryn_card;
+  border: 1px solid @ryn_card_border;
+  border-radius: 12px;
+  box-shadow: 0 4px 12px alpha(@ryn_shadow, 0.3);
+}
+popover.ryn-choices viewport {
+  background: @ryn_card;
+}
+.ryn .popup-option {
+  padding: 9px 12px;
+  min-width: 180px;
+}
+.ryn .popup-option:focus,
+.ryn .popup-option:hover {
+  background: @ryn_selection;
+  color: @ryn_link;
+}
+.ryn .popup-option:disabled {
+  color: @ryn_muted;
+}
 .ryn selection,
 .ryn entry selection,
 .ryn textview text selection {

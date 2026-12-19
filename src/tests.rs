@@ -407,6 +407,26 @@ fn custom_panels(app: &Rc<App>) {
         "Test request"
     ));
 
+    let choices = dialogs::Choices::new(&app.ui.choose);
+    let option = choices.add(icons::Icon::Folder, "Choose project");
+    let clicked = Rc::new(Cell::new(false));
+    option.connect_clicked(clone!(@strong clicked=>move |_|clicked.set(true)));
+    choices.open();
+    assert!(option.is_mapped());
+    let popup = option
+        .ancestor(gtk::Popover::static_type())
+        .unwrap()
+        .downcast::<gtk::Popover>()
+        .unwrap();
+    let attached_on_hide = Rc::new(Cell::new(false));
+    popup.connect_hide(clone!(@strong attached_on_hide => move |menu| {
+        attached_on_hide.set(menu.relative_to().is_some());
+    }));
+    option.emit_clicked();
+    assert!(clicked.get());
+    wait_for(|| !option.is_mapped() && popup.relative_to().is_none());
+    assert!(attached_on_hide.get());
+
     let parent = tempfile::tempdir().unwrap();
     let folder = parent.path().join("example");
     fs::create_dir(&folder).unwrap();

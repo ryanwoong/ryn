@@ -261,12 +261,11 @@ impl App {
     }
     fn task_menu(self: &Rc<Self>, button: &gtk::Button) -> Result<()> {
         let db = History::open(&self.data)?;
-        let menu = gtk::Menu::new();
+        let menu = crate::dialogs::Choices::new(button);
         let tasks = self.visible_tasks(&db, &Workspace::load(&self.config)?)?;
         if tasks.is_empty() {
-            let empty = gtk::MenuItem::with_label("No assigned work yet");
+            let empty = menu.add(Icon::Tasks, "No assigned work yet");
             empty.set_sensitive(false);
-            menu.append(&empty);
         }
         for r in tasks {
             let title = format!(
@@ -276,21 +275,14 @@ impl App {
                 r[3],
                 crate::memory::clip(&r[4].replace('\n', " "), 48)
             );
-            let item = gtk::MenuItem::with_label(&title);
+            let item = menu.add(Icon::Tasks, &title);
             let app = self;
-            item.connect_activate(clone!(@weak app => move |_| match app.restore(&r[0]) {
+            item.connect_clicked(clone!(@weak app => move |_| match app.restore(&r[0]) {
                 Ok(chat) => app.focus_chat(&chat),
                 Err(e) => app.error(&e),
             }));
-            menu.append(&item);
         }
-        menu.show_all();
-        menu.popup_at_widget(
-            button,
-            gtk::gdk::Gravity::SouthWest,
-            gtk::gdk::Gravity::NorthWest,
-            None,
-        );
+        menu.open();
         Ok(())
     }
     pub fn managed(

@@ -466,24 +466,21 @@ impl App {
             .borrow()
             .clone()
             .ok_or("Open a project first.")?;
-        let menu = gtk::Menu::new();
+        let menu = dialogs::Choices::new(b);
         let agents = self.agents.borrow();
         let app = self;
         for agent in agents.iter() {
             let Ok(selected) = w.resolve(&agents, Some(&folder), &agent.id, "") else {
                 continue;
             };
-            let item = gtk::MenuItem::with_label(&format!("Start with {}", agent.name));
-            item.connect_activate(clone!(@weak app=>move |_|app.launch(selected.clone())));
-            menu.append(&item);
+            let item = menu.add(icons::Icon::Agents, &format!("Start with {}", agent.name));
+            item.connect_clicked(clone!(@weak app=>move |_|app.launch(selected.clone())));
         }
-        let project = gtk::MenuItem::with_label("Project defaults…");
-        project.connect_activate(clone!(@weak app => move |_| {
+        let project = menu.add(icons::Icon::Settings, "Project defaults…");
+        project.connect_clicked(clone!(@weak app => move |_| {
             app.open_workspace_settings(preferences::Section::Projects, &folder.to_string_lossy());
         }));
-        menu.append(&project);
-        menu.show_all();
-        menu.popup_at_widget(b, gdk::Gravity::SouthWest, gdk::Gravity::NorthWest, None);
+        menu.open();
         Ok(())
     }
 

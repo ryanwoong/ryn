@@ -174,3 +174,46 @@ pub fn inspect(parent: &Window, title: &str, source: &str, body: &str) {
     panel.details(source, body);
     panel.wait(&panel.dismiss("Close"));
 }
+
+pub struct Choices {
+    popup: gtk::Popover,
+    items: Box,
+}
+impl Choices {
+    pub fn new(anchor: &Button) -> Self {
+        let popup = styled(gtk::Popover::new(Some(anchor)), "ryn-choices");
+        popup.set_position(gtk::PositionType::Bottom);
+        // GTK still dispatches pointer events during the closing animation.
+        popup.connect_hide(|popup| {
+            glib::idle_add_local_once(
+                clone!(@weak popup => move || popup.set_relative_to(gtk::Widget::NONE)),
+            );
+        });
+        let items = Box::new(Vertical, 3);
+        let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroll.set_propagate_natural_height(true);
+        scroll.set_max_content_height(320);
+        scroll.add(&items);
+        popup.add(&scroll);
+        Self { popup, items }
+    }
+    pub fn add(&self, shape: Icon, text: &str) -> Button {
+        let line = Box::new(Horizontal, 10);
+        line.add(&icon(shape, 16));
+        let caption = label(text, "nav-label");
+        caption.set_max_width_chars(46);
+        caption.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        line.pack_start(&caption, true, true, 0);
+        let option = button("popup-option", &line);
+        option.set_tooltip_text(Some(text));
+        let popup = &self.popup;
+        option.connect_clicked(clone!(@weak popup=>move |_|popup.popdown()));
+        self.items.add(&option);
+        option
+    }
+    pub fn open(self) {
+        self.popup.show_all();
+        self.popup.popup();
+    }
+}
