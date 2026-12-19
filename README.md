@@ -1,6 +1,6 @@
 # ryn
 
-A Rust workspace for Codex, Claude Code, OpenAI-compatible model servers and custom CLI sessions on Linux. Each project can have its own profiles, model and working directory. Switching sessions keeps the other processes running. Quitting ends running sessions. Saved messages remain available in **Chat history**.
+A Rust workspace for Codex, Claude Code, OpenAI-compatible model servers and custom CLI sessions on Linux. Each project can have its own profiles, model and working directory. Switching sessions keeps the other processes running. Quitting ends running sessions. Saved project conversations remain available in **Archive**.
 
 ## Run on Fedora KDE
 
@@ -40,7 +40,7 @@ Ryn Native uses `POST /chat/completions`, with JSON or server-sent event respons
 
 In **Workspace → Projects**, pick a registered folder and set its default profile, optional model and instructions. You can limit allowed profiles, disable project memory or exclude the folder from the orchestrator. Explicit profile choices use that profile’s own model unless a model is explicitly requested. Otherwise the project default takes priority over the first global profile. Saved references follow profile renames. If a selected profile is removed, choose a replacement.
 
-Open **Orchestrator** directly below **Home** for the main chat. It is always available, even before adding a project. Create a profile there if needed. The chat uses your global default unless you select a profile and optional model in **Settings → Workspace → Orchestrator**. You can also work directly in project chats without using the orchestrator. For example, ask “Use Claude CCR in Website to review the navbar. Use the default profile in Backend to check the login flow.” Review each requested action. Open any worker from **Tasks** or the sidebar, interrupt a running turn with **Stop**, or send your own message when the chat is idle. **Enter** sends and **Shift + Enter** adds a line. Reopen a managed project conversation from **Chat history → Open chat**.
+Open **Orchestrator** directly below **Home** for the main chat. It is always available, even before adding a project. Create a profile there if needed. The chat uses your global default unless you select a profile and optional model in **Settings → Workspace → Orchestrator**. You can also work directly in project chats without using the orchestrator. For example, ask “Use Claude CCR in Website to review the navbar. Use the default profile in Backend to check the login flow.” Review each requested action. Open any worker from **Tasks** or the sidebar, interrupt a running turn with **Stop**, or send your own message when the chat is idle. **Enter** sends and **Shift + Enter** adds a line. Reopen a managed project conversation from **Archive → Restore**.
 
 The main conversation persists across restarts. Use the controls below the text area in any managed chat to choose a profile, model and reasoning effort. The check marks your current selection. Changing profiles keeps your draft and uses the new profile’s model and effort. Choosing a different model resets effort to its default. Project chat selections stay with that conversation. **Manage profiles…** opens profile settings.
 
@@ -130,20 +130,22 @@ Adjust the paths, arguments and mappings for your setup. Start the router separa
 | -------------------- | ----------------------------- |
 | Ctrl + ,             | Open or close Settings        |
 | Ctrl + Shift + H     | Home                          |
-| Ctrl + Shift + Y     | Chat history                  |
+| Ctrl + Shift + Y     | Archive                       |
 | Ctrl + Shift + O     | Add project                   |
 | Ctrl + Shift + N     | New chat                      |
 | Ctrl + Shift + T     | Open terminal                 |
 | Ctrl + Shift + W     | Close active session          |
 | Ctrl + Shift + C / V | Copy or paste in the terminal |
 
-## Chat history
+## Archive
 
-Start a chat with **Start chat** and look for **Saved to chat history** below the terminal. Open **Chat history** from the sidebar or press **Ctrl + Shift + Y** to read the saved text. **Refresh** reloads the list. Reopen a chat to see newly saved messages. Once the session ends, **Delete copy** removes the conversation from ryn and leaves the agent’s files intact.
+Use **×** on a project chat or press **Ctrl + Shift + W** to end the session. Saved conversations leave the sidebar and appear in **Archive**. Open **Archive** or press **Ctrl + Shift + Y** to search by title, project or profile. Select a row to read the messages.
+
+- **Restore** reopens a managed chat under its project with its saved conversation, model and effort. For Codex and Claude terminals, Ryn uses the original CLI session ID and profile. The project must be registered and the original session must still be available to the CLI. You can read the archived messages even if the original files are gone.
+- **Delete permanently** removes the chat, its messages, summaries and usage records from Ryn after confirmation. It leaves project files, separately saved memories and provider history intact.
+- Empty chats, unsent drafts, shell output and custom programs have no archived conversation. In a supported terminal, **Messages saved locally** means Ryn has captured messages. The orchestrator keeps its own conversation.
 
 ryn keeps a local SQLite database at `$XDG_DATA_HOME/ryn/ryn.db` (normally `~/.local/share/ryn/ryn.db`). Each chat has a project path, profile, provider session ID, timestamps and ordered user and assistant text. The file is created with owner-only permissions (0600). **Messages are stored in plaintext**, including any secrets you paste into a prompt or receive in a reply. Removing a project from Home keeps its history.
-
-The reader uses only this database, so saved messages remain readable if the original session files disappear. To resume with the agent’s full context, use the matching CLI’s resume command in the project terminal while the original session still exists. Agent memories and instructions remain under the agent’s control.
 
 ### Database explorer
 
@@ -153,7 +155,7 @@ Double-click a row or select **Inspect row** to read and copy full field values.
 
 ### How capture works
 
-ryn reads structured messages from the initial Codex or Claude session launched by **Start chat**, including custom configurations. It skips shell sessions, terminal scrollback, tool records, attachments and agent memory. It does not import older sessions or follow switches to other sessions inside a CLI. Use **Start chat** for each conversation you want to save.
+ryn reads structured messages from the initial Codex or Claude session launched by ryn, including custom configurations. It skips shell sessions, terminal scrollback, tool records, attachments and agent memory. It captures new messages in restored conversations under the same local ID. It does not import unrelated sessions or follow switches to other sessions inside a CLI. Open a new chat for each conversation you want to save.
 
 | CLI         | Source used while saving                                                                                                                        | Memory and instructions                                                                        |
 | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |

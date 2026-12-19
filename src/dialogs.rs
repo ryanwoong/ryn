@@ -143,6 +143,21 @@ pub fn confirm(parent: &impl IsA<Widget>, message: &str, action: &str) -> bool {
     panel.prompt(action, "Cancel", "destructive")
 }
 
+pub fn restore_error(parent: &impl IsA<Widget>, message: &str) {
+    let panel = Panel::new(parent, Icon::Alert, "Couldn’t restore chat", 380);
+    panel.dialog.style_context().add_class("confirmation");
+    panel.message(message, 0);
+    panel.wait(&panel.dismiss("Close"));
+}
+
+pub fn end_session(parent: &impl IsA<Widget>, message: &str) -> bool {
+    let panel = Panel::new(parent, Icon::Archive, "End session", 380);
+    panel.dialog.style_context().add_class("confirmation");
+    panel.dialog.style_context().add_class("archive-session");
+    panel.message(message, 0);
+    panel.prompt("End session", "Cancel", "start")
+}
+
 pub fn add_project(parent: &impl IsA<Widget>, path: &std::path::Path) -> bool {
     let panel = Panel::new(parent, Icon::Folder, "Add project", 450);
     panel.message(&format!("Add {} to your projects?", path.display()), 94);

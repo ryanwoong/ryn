@@ -28,6 +28,7 @@ pub enum Icon {
     Activity,
     Home,
     History,
+    Archive,
     Database,
     Agents,
     Refresh,
@@ -259,6 +260,13 @@ fn paint(shape: Icon, c: &Context, size: i32) {
             c.line_to(9., 19.);
             c.close_path();
             line(14., 6., 18., 10.);
+        }
+        Archive => {
+            c.rectangle(3., 4., 18., 4.);
+            line(5., 8., 5., 20.);
+            c.line_to(19., 20.);
+            c.line_to(19., 8.);
+            line(10., 12., 14., 12.);
         }
         History => {
             c.arc(12., 12., 9., -2.65, 2.65);

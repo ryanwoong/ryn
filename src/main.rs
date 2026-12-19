@@ -149,8 +149,8 @@ impl App {
             app.ui.sidebar.set_reveal_child(show);
             app.ui.brand.set_reveal_child(show);
         }));
-        ui.history
-            .connect_clicked(clone!(@weak app => move |_| app.show_history()));
+        ui.archive_button
+            .connect_clicked(clone!(@weak app => move |_| app.show_archive()));
         for button in [&ui.go_home, &ui.choose] {
             button.connect_clicked(clone!(@weak app => move |_| app.go_home()));
         }
@@ -202,7 +202,7 @@ impl App {
                     return Propagation::Stop;
                 }
                 let running = app.sessions.borrow().iter().any(|s| s.live.get())||app.chats.borrow().values().any(|c|c.busy());
-                if running && !app.confirm("Quit ryn and end all running sessions?","Quit ryn") {
+                if running && !app.confirm("End all running sessions and quit ryn? Saved project messages will be in Archive. Unsent drafts and terminal output will be lost.","Quit ryn") {
                     return Propagation::Stop;
                 }
                 Propagation::Proceed
@@ -242,7 +242,7 @@ impl App {
         }
         match key {
             gdk::keys::constants::H => self.go_home(),
-            gdk::keys::constants::Y => self.show_history(),
+            gdk::keys::constants::Y => self.show_archive(),
             gdk::keys::constants::O => self.choose(),
             gdk::keys::constants::N => {
                 let folder = self.folder.borrow().clone();
@@ -262,6 +262,20 @@ impl App {
                     .map(|s| s.id);
                 if let Some(id) = id {
                     self.close(id);
+                } else {
+                    let active = self
+                        .chats
+                        .borrow()
+                        .values()
+                        .find(|c| {
+                            c.folder.is_some()
+                                && self.ui.pages.visible_child().as_ref()
+                                    == Some(c.page.upcast_ref())
+                        })
+                        .cloned();
+                    if let Some(chat) = active {
+                        self.end_chat(&chat);
+                    }
                 }
             }
             _ => return Propagation::Proceed,
@@ -472,7 +486,7 @@ impl App {
         let project = active.as_ref().is_some_and(|path| self.registered(path));
         ui.shell.set_visible(project);
         ui.project_crumb.set_visible(active.is_some());
-        highlight(&ui.history, false);
+        highlight(&ui.archive_button, false);
         highlight(&ui.go_home, active.is_none());
         for (path, link) in self.project_links.borrow().iter() {
             highlight(&link.row, active.as_ref() == Some(path));
@@ -511,14 +525,43 @@ impl App {
         }
     }
 
-    fn close(&self, id: usize) {
-        let running = self
+    fn close(self: &Rc<Self>, id: usize) {
+        let prompt = self
             .sessions
             .borrow()
             .iter()
-            .any(|s| s.id == id && s.live.get());
-        if running && !self.confirm("End this running session?", "End session") {
-            return;
+            .find(|s| s.id == id && s.live.get())
+            .map(|s| {
+                (
+                    format!("Stop {} in {}?", s.title, folder_name(&s.folder)),
+                    s.recorder.as_ref().map(|r| r.id.clone()),
+                )
+            });
+        if let Some((title, recording)) = prompt {
+            let confirmed = if let Some(chat) = recording {
+                let detail = match history::History::open(&self.data)
+                    .and_then(|db| db.recent(&chat, i64::MAX, 1))
+                {
+                    Ok(rows) if !rows.is_empty() => {
+                        "Saved messages will be in Archive. Restore requires the original CLI session."
+                    }
+                    Ok(_) => {
+                        "No saved messages yet. If you end now, there may be nothing to archive."
+                    }
+                    Err(_) => {
+                        "Ryn couldn’t verify the saved messages. You may lose this conversation."
+                    }
+                };
+                dialogs::end_session(&self.ui.window, &format!("{title}\n{detail}"))
+            } else {
+                self.confirm(
+                    &format!("{title}\nTerminal output won’t be archived and can’t be restored."),
+                    "End session",
+                )
+            };
+            if !confirmed {
+                return;
+            }
         }
         let mut sessions = self.sessions.borrow_mut();
         let Some(index) = sessions.iter().position(|s| s.id == id) else {
@@ -535,7 +578,10 @@ impl App {
             .or_else(|| sessions.last())
             .map(|s| s.id);
         drop(sessions);
-        if active {
+        drop(session);
+        if self.ui.pages.visible_child().as_ref() == Some(self.ui.archive.upcast_ref()) {
+            self.show_archive();
+        } else if active {
             if let Some(next) = next {
                 self.show(Some(next));
             } else {
@@ -590,6 +636,16 @@ impl App {
             }
             return;
         }
+        self.launch_terminal(profile, folder, None);
+    }
+
+    fn launch_terminal(
+        self: &Rc<Self>,
+        profile: Agent,
+        folder: PathBuf,
+        resume: Option<(String, String)>,
+    ) {
+        let restoring = resume.is_some();
         let instructions = if matches!(profile.kind, Profile::Claude | Profile::Codex) {
             match workspace::Workspace::load(&self.config) {
                 Ok(w) => w.instructions(&profile, Some(&folder)),
@@ -607,9 +663,10 @@ impl App {
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
             let result = gtk::gio::spawn_blocking(move || {
-                let launch = profile.prepare(&folder).map(|mut launch| {
+                let launch = profile.prepare(&folder).and_then(|mut launch| {
                     runtime::cli::terminal(&mut launch, &profile, &instructions);
-                    launch
+                    let capture = Capture::prepare(&profile, &folder, &mut launch, resume)?;
+                    Ok((launch, capture))
                 });
                 (profile, folder, launch)
             })
@@ -617,12 +674,17 @@ impl App {
             let Some(app) = weak.upgrade() else { return };
             if app.ui.pages.visible_child().as_ref() == Some(loading.upcast_ref()) {
                 match result {
-                    Ok((profile, folder, Ok(launch))) if app.registered(&folder) => {
-                        app.open_session(profile, folder, launch)
+                    Ok((profile, folder, Ok((launch, capture)))) if app.registered(&folder) => {
+                        app.open_session(profile, folder, launch, capture)
                     }
                     Ok((_, folder, Err(error))) => {
-                        app.project_options(&folder);
-                        app.error(&error);
+                        if restoring {
+                            app.show_archive();
+                            dialogs::restore_error(&app.ui.window, &error);
+                        } else {
+                            app.project_options(&folder);
+                            app.error(&error);
+                        }
                     }
                     Err(_) => {
                         app.show(None);
@@ -635,7 +697,13 @@ impl App {
         });
     }
 
-    fn open_session(self: &Rc<Self>, profile: Agent, folder: PathBuf, mut launch: Launch) {
+    fn open_session(
+        self: &Rc<Self>,
+        profile: Agent,
+        folder: PathBuf,
+        launch: Launch,
+        capture: Option<Capture>,
+    ) {
         let id = self.sequence.get() + 1;
         self.sequence.set(id);
         let title = format!("{} #{}", profile.name, id);
@@ -655,7 +723,7 @@ impl App {
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.add(terminal.widget());
         page.pack_start(&scroll, true, true, 0);
-        let recorder = Capture::prepare(&profile, &folder, &mut launch).map(|source| {
+        let recorder = capture.map(|source| {
             let (recorder, updates) = Recorder::start(source, self.data.clone());
             let state = clipped("Waiting for messages", "ended");
             page.add(&state);

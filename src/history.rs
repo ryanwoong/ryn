@@ -22,12 +22,22 @@ pub struct Message {
     pub text: String,
 }
 
+pub struct TerminalProfile {
+    pub agent: String,
+    pub kind: String,
+    pub model: String,
+    pub effort: String,
+}
+
 pub struct Summary {
     pub id: String,
     pub folder: String,
     pub profile: String,
     pub title: String,
     pub updated: String,
+    pub managed: bool,
+    pub native_id: String,
+    pub terminal: Option<TerminalProfile>,
 }
 
 pub fn check_private_file(path: &Path) -> Result<(), String> {
@@ -77,11 +87,27 @@ impl History {
         ) WITHOUT ROWID",
             &[],
         )?;
+        db.query(
+            "CREATE TABLE IF NOT EXISTS terminal_profiles (
+                chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+                agent TEXT NOT NULL, kind TEXT NOT NULL, model TEXT NOT NULL, effort TEXT NOT NULL
+            )",
+            &[],
+        )?;
         crate::memory::install(&db)?;
         Ok(Self(db))
     }
 
     pub fn store(&self, chat: &Chat, batch: &[Message]) -> Result<(), String> {
+        self.store_batch(chat, batch, None)
+    }
+
+    pub fn store_batch(
+        &self,
+        chat: &Chat,
+        batch: &[Message],
+        terminal: Option<&TerminalProfile>,
+    ) -> Result<(), String> {
         if batch.is_empty() {
             return Ok(());
         }
@@ -93,6 +119,12 @@ impl History {
                       ON CONFLICT(id) DO UPDATE SET updated_at=unixepoch()",
                 &[&chat.id, &chat.folder, &chat.profile, &chat.native_id],
             )?;
+            if let Some(t) = terminal {
+                db.query(
+                    "INSERT OR IGNORE INTO terminal_profiles(chat,agent,kind,model,effort) VALUES(?,?,?,?,?)",
+                    &[&chat.id, &t.agent, &t.kind, &t.model, &t.effort],
+                )?;
+            }
             for message in batch {
                 db.query(
                     "INSERT INTO messages (chat_id,position,role,body) VALUES (?,?,?,?)
@@ -118,8 +150,11 @@ impl History {
         let rows = self.0.query(
             "SELECT id, project_path, profile,
             (SELECT substr(body,1,120) FROM messages WHERE chat_id=chats.id ORDER BY position LIMIT 1),
-            strftime('%Y-%m-%d  %H:%M',updated_at,'unixepoch','localtime')
-            FROM chats WHERE id != 'orchestrator' ORDER BY updated_at DESC, rowid DESC",
+            strftime('%Y-%m-%d  %H:%M',updated_at,'unixepoch','localtime'),
+            EXISTS(SELECT 1 FROM ryn_runs WHERE chat=chats.id), provider_session_id,
+            t.agent, t.kind, t.model, t.effort
+            FROM chats LEFT JOIN terminal_profiles t ON t.chat=chats.id
+            WHERE id != 'orchestrator' ORDER BY updated_at DESC, chats.rowid DESC",
             &[],
         )?;
         Ok(rows
@@ -130,6 +165,14 @@ impl History {
                 profile: row[2].clone(),
                 title: row[3].split_whitespace().collect::<Vec<_>>().join(" "),
                 updated: row[4].clone(),
+                managed: row[5] == "1",
+                native_id: row[6].clone(),
+                terminal: (!row[7].is_empty()).then(|| TerminalProfile {
+                    agent: row[7].clone(),
+                    kind: row[8].clone(),
+                    model: row[9].clone(),
+                    effort: row[10].clone(),
+                }),
             })
             .collect())
     }

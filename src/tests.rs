@@ -233,7 +233,7 @@ fn four_interactive_terminals_keep_separate_working_directories() {
         fs::create_dir(&folder).unwrap();
         projects::add(&app.config, &folder).unwrap();
         app.refresh_projects();
-        let launch = Launch {
+        let mut launch = Launch {
             argv: vec!["/bin/sh".into(), "-c".into(), script.into()],
             environment: [
                 ("PATH".into(), "/usr/bin".into()),
@@ -247,7 +247,8 @@ fn four_interactive_terminals_keep_separate_working_directories() {
         };
         let mut agent = Agent::from(profile);
         agent.name = name.into();
-        app.open_session(agent, folder, launch);
+        let capture = Capture::prepare(&agent, &folder, &mut launch, None).unwrap();
+        app.open_session(agent, folder, launch, capture);
     }
     wait_for(|| {
         app.sessions.borrow().iter().all(|s| {
@@ -258,7 +259,24 @@ fn four_interactive_terminals_keep_separate_working_directories() {
                     .is_some()
         })
     });
-    app.ui.go_home.emit_clicked();
+    glib::idle_add_local_once(|| {
+        let prompt = record_editor("End session");
+        assert!(has_label(
+            prompt.upcast_ref(),
+            "Stop Work #2 in Work?\nNo saved messages yet. If you end now, there may be nothing to archive."
+        ));
+        assert!(has_label(&dialog_focus(&prompt), "Cancel"));
+        assert!(click_label(prompt.upcast_ref(), "Cancel"));
+    });
+    app.close(2);
+    assert!(!has_dialog_backdrop(&app.ui.window));
+    assert!(
+        app.sessions
+            .borrow()
+            .iter()
+            .any(|s| s.id == 2 && s.live.get())
+    );
+    app.go_home();
     assert!(app.ui.landing.page.is_child_visible());
     for session in app.sessions.borrow().iter() {
         assert_session_folder(&session.row, &folder_name(&session.folder));
@@ -406,8 +424,38 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     );
     assert!(app.sessions.borrow()[0].recorder.is_none());
     app.close(5);
-    app.ui.history.emit_clicked();
+    app.ui.archive_button.emit_clicked();
     assert!(app.ui.archive.is_child_visible());
+    let archive = app.ui.archive.upcast_ref();
+    let search = find_widget::<gtk::SearchEntry>(archive).unwrap();
+    search.set_text("not-found");
+    let rows = find_widget::<gtk::ScrolledWindow>(archive).unwrap();
+    let rows = find_widget::<gtk::Box>(rows.upcast_ref()).unwrap();
+    let visible_rows = || {
+        rows.children()
+            .iter()
+            .filter(|row| row.is_visible() && row.is::<gtk::Box>())
+            .count()
+    };
+    assert_eq!(visible_rows(), 0);
+    search.set_text("work");
+    assert_eq!(visible_rows(), 1);
+    assert!(click_label(archive, "Work #2"));
+    assert!(has_label(archive, "Restore"));
+    for action in ["Cancel", "Delete permanently"] {
+        glib::idle_add_local_once(move || {
+            let prompt = record_editor("Delete permanently");
+            assert!(has_label(&dialog_focus(&prompt), "Cancel"));
+            assert!(click_label(prompt.upcast_ref(), action));
+        });
+        assert!(click_label(archive, "Delete permanently"));
+        assert_eq!(
+            history.list().unwrap().len(),
+            if action == "Cancel" { 2 } else { 1 }
+        );
+    }
+    assert!(!has_label(archive, "Work #2"));
+    assert!(has_label(archive, "Secondary #4"));
     app.go_home();
     assert!(app.ui.landing.page.is_child_visible());
     assert!(!app.ui.project_crumb.is_visible());
@@ -415,11 +463,6 @@ fn four_interactive_terminals_keep_separate_working_directories() {
 }
 
 fn custom_panels(app: &Rc<App>) {
-    glib::idle_add_local_once(|| {
-        let prompt = record_editor("End session");
-        assert!(click_label(prompt.upcast_ref(), "Cancel"));
-    });
-    assert!(!app.confirm("End this running session?", "End session"));
     glib::idle_add_local_once(|| {
         let prompt = record_editor("Review agent request");
         assert!(has_label(&dialog_focus(&prompt), "Deny"));
@@ -1056,8 +1099,27 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     private.save(&app.config).unwrap();
     app.focus_chat(&worker);
     assert!(worker.page.is_child_visible());
-    app.dismiss_chat(&worker);
-    let restored = app.restore(&worker.id).unwrap();
+    app.show_archive();
+    let archive = app.ui.archive.upcast_ref();
+    assert!(!has_label(archive, "/ryn-worker Test assignment"));
+    app.focus_chat(&worker);
+    glib::idle_add_local_once(|| {
+        let prompt = record_editor("End session");
+        assert!(has_label(&dialog_focus(&prompt), "Cancel"));
+        assert!(click_label(prompt.upcast_ref(), "End session"));
+    });
+    app.key_press(
+        gdk::keys::constants::W,
+        gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK,
+    );
+    assert!(!app.chats.borrow().contains_key(&worker.id));
+    app.show_archive();
+    assert!(click_label(archive, "/ryn-worker Test assignment"));
+    assert!(has_label(archive, "Work done"));
+    assert!(click_label(archive, "Restore"));
+    let restored = app.chats.borrow()[&worker.id].clone();
+    assert_eq!(db.read(&worker.id).unwrap(), messages);
+    assert!(restored.page.is_child_visible());
     assert_eq!(restored.selected_agent().options.model, "selected");
     assert_eq!(restored.selected_agent().options.reasoning, "max");
     app.focus_chat(&restored);

@@ -1,7 +1,10 @@
 use crate::{
     App, display_path, folder_name, highlight,
     history::{History, Summary},
+    icons::{Icon, icon},
+    profile::Profile,
     view::{button, clipped, label, styled},
+    workspace::{Result, Workspace},
 };
 use gtk::{
     Orientation::{Horizontal, Vertical},
@@ -22,7 +25,7 @@ impl App {
         self.go_home();
         let ui = &self.ui;
         highlight(&ui.go_home, false);
-        highlight(&ui.history, true);
+        highlight(&ui.archive_button, true);
         ui.page_title.set_text(title);
         for child in ui.archive.children() {
             ui.archive.remove(&child);
@@ -31,77 +34,171 @@ impl App {
         &ui.archive
     }
 
-    pub fn show_history(self: &Rc<Self>) {
-        let chats = match History::open(&self.data).and_then(|db| db.list()) {
+    fn session_open(&self, id: &str) -> bool {
+        self.chats.borrow().contains_key(id)
+            || self
+                .sessions
+                .borrow()
+                .iter()
+                .any(|s| s.recorder.as_ref().is_some_and(|r| r.id == id))
+    }
+
+    pub fn show_archive(self: &Rc<Self>) {
+        let mut chats = match History::open(&self.data).and_then(|db| db.list()) {
             Ok(chats) => chats,
-            Err(e) => return self.error(&format!("Could not open chat history ({e})")),
+            Err(e) => return self.error(&format!("Could not open Archive ({e})")),
         };
-        let page = self.archive_page("Chat history");
-        let header = gtk::Box::new(Horizontal, 10);
-        header.pack_start(&label("Chat history", "heading"), true, true, 0);
-        let refresh = button("history-action", &gtk::Label::new(Some("Refresh")));
-        let app = self;
-        refresh.connect_clicked(clone!(@weak app => move |_| app.show_history()));
-        header.add(&refresh);
+        chats.retain(|chat| !self.session_open(&chat.id));
+        let page = self.archive_page("Archive");
+        let header = gtk::Box::new(Horizontal, 8);
+        header.pack_start(&label("Archive", "heading"), true, true, 0);
         page.add(&header);
         if chats.is_empty() {
-            page.add(&label(
-                "Your first conversation will appear here once the agent saves a message.",
+            let empty = gtk::Box::new(Vertical, 8);
+            empty.set_valign(gtk::Align::Center);
+            empty.set_halign(gtk::Align::Center);
+            empty.add(&icon(Icon::Archive, 32));
+            let title = label("No archived conversations", "workspace-title");
+            title.set_xalign(0.5);
+            empty.add(&title);
+            empty.add(&label(
+                "Saved conversations appear here when you end a session.",
                 "muted",
             ));
-        } else {
-            page.add(&label(
-                "Local copies of messages from chats started in ryn.",
-                "muted",
-            ));
-            let rows = gtk::Box::new(Vertical, 8);
-            for chat in chats {
-                let row = gtk::Box::new(Horizontal, 14);
-                let text = gtk::Box::new(Vertical, 5);
-                let title = clipped(&chat.title, "profile-name");
-                title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                text.add(&title);
-                let project = Path::new(&chat.folder);
-                text.add(&clipped(
-                    &format!("{}  ·  {}", chat.profile, folder_name(project)),
-                    "muted",
-                ));
-                row.pack_start(&text, true, true, 0);
-                row.add(&label(&chat.updated, "detail"));
-                let open = button("history-item", &row);
-                open.set_tooltip_text(Some(&display_path(project)));
-                open.connect_clicked(clone!(@weak app => move |_| app.read_chat(&chat)));
-                rows.add(&open);
-            }
-            page.pack_start(&scroll(&rows), true, true, 0);
+            page.pack_start(&empty, true, true, 0);
+            page.show_all();
+            self.ui.archive_button.grab_focus();
+            return;
         }
+        let search = styled(gtk::SearchEntry::new(), "agent-entry");
+        search.set_placeholder_text(Some("Search chats, projects or profiles"));
+        search.set_width_chars(30);
+        search.set_valign(gtk::Align::Center);
+        header.add(&search);
+        let rows = gtk::Box::new(Vertical, 6);
+        let mut items = Vec::new();
+        for chat in chats {
+            let chat = Rc::new(chat);
+            let row = styled(gtk::Box::new(Horizontal, 8), "history-item");
+            let content = gtk::Box::new(Horizontal, 12);
+            let kind = if chat.managed {
+                Icon::Tasks
+            } else {
+                Icon::Shell
+            };
+            content.add(&icon(kind, 17));
+            let text = gtk::Box::new(Vertical, 3);
+            let title = clipped(&chat.title, "profile-name");
+            title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            text.add(&title);
+            let project = folder_name(Path::new(&chat.folder));
+            text.add(&clipped(
+                &format!("{project}  ·  {}", chat.profile),
+                "muted",
+            ));
+            content.pack_start(&text, true, true, 0);
+            content.add(&label(&chat.updated, "detail"));
+            let open = button("archive-open", &content);
+            let app = self;
+            open.connect_clicked(clone!(@weak app, @strong chat => move |_| app.read_chat(&chat)));
+            row.pack_start(&open, true, true, 0);
+            row.add(&self.restore_button(&chat));
+            rows.add(&row);
+            items.push((
+                row,
+                format!("{} {} {}", chat.title, chat.folder, chat.profile).to_lowercase(),
+            ));
+        }
+        let none = label("No matching conversations", "muted");
+        none.set_no_show_all(true);
+        rows.add(&none);
+        search.connect_changed(move |entry| {
+            let query = entry.text().trim().to_lowercase();
+            let mut found = false;
+            for (row, terms) in &items {
+                let visible = terms.contains(&query);
+                row.set_visible(visible);
+                found |= visible;
+            }
+            none.set_visible(!found);
+        });
+        page.pack_start(&scroll(&rows), true, true, 0);
         page.show_all();
         crate::transitions::enter(page);
-        refresh.grab_focus();
+        search.grab_focus();
     }
 
-    fn recording(&self, id: &str) -> bool {
-        if self.chats.borrow().contains_key(id) {
-            return true;
+    fn restore_button(self: &Rc<Self>, chat: &Rc<Summary>) -> gtk::Button {
+        let restore = button("history-action", &gtk::Label::new(Some("Restore")));
+        restore.set_valign(gtk::Align::Center);
+        let app = self;
+        restore.connect_clicked(clone!(@weak app, @strong chat => move |_| {
+            if let Err(error) = app.restore_archived(&chat) {
+                crate::dialogs::restore_error(&app.ui.window, &error);
+            }
+        }));
+        restore
+    }
+
+    fn restore_archived(self: &Rc<Self>, chat: &Summary) -> Result<()> {
+        if self.session_open(&chat.id) {
+            self.show_archive();
+            return Err("This session is already open.".into());
         }
-        self.sessions.borrow().iter().any(|session| {
-            session
-                .recorder
-                .as_ref()
-                .is_some_and(|r| r.id == id && r.is_recording())
-        })
+        let folder = Path::new(&chat.folder);
+        if !self.registered(folder) || !folder.is_dir() {
+            return Err(format!(
+                "Add {} to your projects to restore this chat. You can still read it in Archive.",
+                display_path(folder)
+            ));
+        }
+        if chat.managed {
+            let restored = self.restore(&chat.id)?;
+            self.focus_chat(&restored);
+            return Ok(());
+        }
+        // Older terminal transcripts only stored the display name. Claude used the local ID as its session ID.
+        let (profile, kind) = match &chat.terminal {
+            Some(t) => (t.agent.as_str(), t.kind.as_str()),
+            None if chat.native_id == chat.id => (chat.profile.as_str(), "Claude"),
+            None => (chat.profile.as_str(), "Codex"),
+        };
+        let mut agent = Workspace::load(&self.config)?.resolve(
+            &self.agents.borrow(),
+            Some(folder),
+            profile,
+            "",
+        )?;
+        if !matches!(agent.kind, Profile::Codex | Profile::Claude)
+            || agent.kind.name() != kind
+            || chat.terminal.as_ref().is_some_and(|t| t.agent != agent.id)
+        {
+            return Err(format!(
+                "Restore requires the original {kind} profile. The saved messages are still in Archive."
+            ));
+        }
+        if let Some(t) = &chat.terminal {
+            agent.options.model.clone_from(&t.model);
+            agent.options.reasoning.clone_from(&t.effort);
+        }
+        self.launch_terminal(
+            agent,
+            folder.into(),
+            Some((chat.id.clone(), chat.native_id.clone())),
+        );
+        Ok(())
     }
 
-    fn read_chat(self: &Rc<Self>, chat: &Summary) {
+    fn read_chat(self: &Rc<Self>, chat: &Rc<Summary>) {
         let messages = match History::open(&self.data).and_then(|db| db.read(&chat.id)) {
             Ok(messages) => messages,
             Err(e) => return self.error(&format!("Could not read saved chat ({e})")),
         };
-        let page = self.archive_page("Saved chat");
-        let header = gtk::Box::new(Horizontal, 12);
-        let back = button("history-action", &gtk::Label::new(Some("←  History")));
+        let page = self.archive_page("Archived chat");
+        let header = gtk::Box::new(Horizontal, 10);
+        let back = button("history-action", &gtk::Label::new(Some("←  Archive")));
         let app = self;
-        back.connect_clicked(clone!(@weak app => move |_| app.show_history()));
+        back.connect_clicked(clone!(@weak app => move |_| app.show_archive()));
         header.add(&back);
         let project = display_path(Path::new(&chat.folder));
         header.pack_start(
@@ -110,45 +207,30 @@ impl App {
             true,
             0,
         );
-        let id = chat.id.clone();
-        if History::open(&self.data)
-            .and_then(|h| h.binding(&id))
-            .is_ok_and(|b| b.is_some())
-        {
-            let resume = button("history-action", &gtk::Label::new(Some("Open chat")));
-            resume.connect_clicked(
-                clone!(@weak app, @strong id => move |_| match app.restore(&id) {
-                    Ok(c) => app.focus_chat(&c),
-                    Err(e) => app.error(&e),
-                }),
-            );
-            header.add(&resume);
-        }
-        let delete = button("history-action", &gtk::Label::new(Some("Delete copy")));
-        if self.recording(&id) {
-            delete.set_sensitive(false);
-            delete.set_tooltip_text(Some("End the live session before deleting its copy."));
-            glib::timeout_add_local(
-                std::time::Duration::from_millis(500),
-                clone!(@weak app, @weak delete, @strong id => @default-return glib::ControlFlow::Break, move || {
-                    if app.recording(&id) {
-                        return glib::ControlFlow::Continue;
-                    }
-                    delete.set_sensitive(true);
-                    delete.set_tooltip_text(None);
-                    glib::ControlFlow::Break
-                }),
-            );
-        }
-        delete.connect_clicked(clone!(@weak app => move |_| {
-            if app.confirm("Delete this copy from ryn? The original agent session will be kept.", "Delete copy") {
-                match History::open(&app.data).and_then(|db| db.delete(&id)) {
-                    Ok(()) => app.show_history(),
-                    Err(e) => app.error(&format!("Could not delete saved chat ({e})")),
-                }
+        let delete = styled(
+            button(
+                "history-action",
+                &gtk::Label::new(Some("Delete permanently")),
+            ),
+            "archive-delete",
+        );
+        delete.connect_clicked(clone!(@weak app, @strong chat => move |_| {
+            let name = crate::memory::clip(&chat.title, 64);
+            let message = format!("Delete “{name}” from Ryn? You can’t recover its messages or summaries here. Project files and provider history stay intact.");
+            if !app.confirm(&message, "Delete permanently") {
+                return;
+            }
+            if app.session_open(&chat.id) {
+                app.error("This chat is open. End the session before deleting it.");
+                return;
+            }
+            match History::open(&app.data).and_then(|db| db.delete(&chat.id)) {
+                Ok(()) => app.show_archive(),
+                Err(e) => app.error(&format!("Could not delete saved chat ({e})")),
             }
         }));
         header.add(&delete);
+        header.add(&self.restore_button(chat));
         page.add(&header);
         let body = gtk::Box::new(Vertical, 14);
         for message in messages {

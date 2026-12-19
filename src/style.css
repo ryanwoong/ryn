@@ -613,29 +613,36 @@ window.ryn decoration {
 }
 
 .ryn .archive {
-  padding: 32px 36px;
+  padding: 22px 28px;
 }
 .ryn .history-item,
 .ryn .history-action {
   background: @ryn_card;
   border: 1px solid @ryn_card_border;
   border-radius: 10px;
-  padding: 10px 14px;
+  padding: 6px 10px;
 }
 .ryn .history-action {
+  color: @ryn_link;
   font-size: 13px;
   font-weight: 500;
 }
 .ryn .history-item {
-  padding: 15px 18px;
+  padding: 0 12px 0 0;
+}
+.ryn .archive-open {
+  padding: 9px 12px;
+}
+.ryn .archive-open:hover {
+  background: @ryn_card_hover;
+}
+.ryn .history-action.archive-delete {
+  color: @ryn_danger;
 }
 .ryn .history-item:hover,
 .ryn .history-action:hover {
   background: @ryn_card_hover;
   border-color: @ryn_card_edge;
-}
-.ryn .history-action:disabled {
-  color: @ryn_hint;
 }
 .ryn .user-message,
 .ryn .agent-message {
@@ -1036,6 +1043,9 @@ window.ryn decoration {
 }
 .ryn .record-dialog.confirmation .workspace-header > .glyph {
   color: @ryn_danger;
+}
+.ryn .record-dialog.confirmation.archive-session .workspace-header > .glyph {
+  color: @ryn_link;
 }
 .ryn .record-dialog.confirmation .workspace-header .tool {
   min-height: 26px;

@@ -132,7 +132,7 @@ pub struct View {
     pub project_crumb: Box,
     pub landing: Landing,
     pub go_home: Button,
-    pub history: Button,
+    pub archive_button: Button,
     pub orchestrator: Button,
     pub main_setup: Box,
     pub setup_profile: Button,
@@ -273,8 +273,8 @@ impl View {
         sidebar.add(&go_home);
         let orchestrator = nav(Mark, "Orchestrator", "");
         sidebar.add(&orchestrator);
-        let history = nav(History, "Chat history", "Ctrl ⇧ Y");
-        sidebar.add(&history);
+        let archive_button = nav(Archive, "Archive", "Ctrl ⇧ Y");
+        sidebar.add(&archive_button);
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.add(&landing.sidebar);
@@ -357,7 +357,7 @@ impl View {
             shell,
             landing,
             go_home,
-            history,
+            archive_button,
             orchestrator,
             main_setup,
             setup_profile,

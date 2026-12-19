@@ -1,5 +1,5 @@
 use crate::{
-    history::{Chat, History, Message},
+    history::{Chat, History, Message, TerminalProfile},
     profile::{Agent, Launch, Profile},
     sqlite::Connection,
 };
@@ -27,14 +27,24 @@ enum Source {
 
 pub struct Capture {
     chat: Chat,
+    profile: TerminalProfile,
     source: Source,
     cursor: i64,
 }
 
 impl Capture {
-    pub fn prepare(profile: &Agent, folder: &Path, launch: &mut Launch) -> Option<Self> {
-        let id = glib::uuid_string_random().to_string();
-        let mut native_id = String::new();
+    pub fn prepare(
+        profile: &Agent,
+        folder: &Path,
+        launch: &mut Launch,
+        resume: Option<(String, String)>,
+    ) -> Result<Option<Self>, String> {
+        let restoring = resume.is_some();
+        let (id, mut native_id) =
+            resume.unwrap_or_else(|| (glib::uuid_string_random().to_string(), String::new()));
+        if restoring && !glib::uuid_string_is_valid(&native_id) {
+            return Err("The original session ID is unavailable. You can still read the messages in Archive.".into());
+        }
         let home = |var: &str, default: &str| {
             launch
                 .environment
@@ -50,26 +60,55 @@ impl Capture {
                 })
         };
         let source = match profile.kind {
-            Profile::Native | Profile::Shell | Profile::Custom => return None,
+            Profile::Native | Profile::Shell | Profile::Custom => return Ok(None),
             Profile::Claude => {
-                native_id = id.clone();
-                launch
-                    .argv
-                    .extend(["--session-id".into(), id.clone().into()]);
-                Source::Claude {
-                    projects: home("CLAUDE_CONFIG_DIR", ".claude").join("projects"),
-                    file: None,
-                }
+                let projects = home("CLAUDE_CONFIG_DIR", ".claude").join("projects");
+                let file = if restoring {
+                    let file = claude_file(&projects, &native_id)?.ok_or(
+                        "Claude no longer has this session in the configured folder. Your saved messages are still in Archive."
+                    )?;
+                    launch
+                        .argv
+                        .extend(["--resume".into(), native_id.clone().into()]);
+                    Some(file)
+                } else {
+                    native_id = id.clone();
+                    launch
+                        .argv
+                        .extend(["--session-id".into(), id.clone().into()]);
+                    None
+                };
+                Source::Claude { projects, file }
             }
             Profile::Codex => {
-                // The private TUI process owns its thread lock even with multiple chats in one folder.
+                let home = home("CODEX_HOME", ".codex");
                 launch.argv.push("--no-daemon".into());
-                Source::Codex {
-                    home: home("CODEX_HOME", ".codex"),
+                if restoring {
+                    let path = home.join("thread_history_1.sqlite");
+                    if !path.is_file()
+                        || Connection::open(&path, true)?
+                            .query(
+                                "SELECT 1 FROM thread_items WHERE thread_id=? LIMIT 1",
+                                &[&native_id],
+                            )?
+                            .is_empty()
+                    {
+                        return Err("Codex no longer has this thread in the configured folder. Your saved messages are still in Archive.".into());
+                    }
+                    launch
+                        .argv
+                        .extend(["resume".into(), native_id.clone().into()]);
                 }
+                Source::Codex { home }
             }
         };
-        Some(Self {
+        Ok(Some(Self {
+            profile: TerminalProfile {
+                agent: profile.id.clone(),
+                kind: profile.kind.name().into(),
+                model: profile.options.model.clone(),
+                effort: profile.options.reasoning.clone(),
+            },
             chat: Chat {
                 id,
                 folder: folder.to_string_lossy().into_owned(),
@@ -78,7 +117,7 @@ impl Capture {
             },
             source,
             cursor: -1,
-        })
+        }))
     }
 
     fn sync(&mut self, history: &History, pid: i32) -> Result<bool, String> {
@@ -100,7 +139,7 @@ impl Capture {
                 claude_batch(path, &self.chat.native_id, self.cursor.max(0))?
             }
         };
-        history.store(&self.chat, &messages)?;
+        history.store_batch(&self.chat, &messages, Some(&self.profile))?;
         self.cursor = next;
         Ok(!messages.is_empty())
     }
@@ -239,12 +278,6 @@ pub struct Recorder {
 }
 
 impl Recorder {
-    pub fn is_recording(&self) -> bool {
-        self.worker
-            .as_ref()
-            .is_some_and(|worker| !worker.is_finished())
-    }
-
     pub fn start(mut capture: Capture, data: PathBuf) -> (Self, Receiver<String>) {
         let id = capture.chat.id.clone();
         let (control, rx) = mpsc::channel();
@@ -254,7 +287,7 @@ impl Recorder {
             let history = match History::open(&data) {
                 Ok(history) => history,
                 Err(e) => {
-                    let _ = status.send(format!("History unavailable ({e})"));
+                    let _ = status.send(format!("Could not save messages ({e})"));
                     return;
                 }
             };
@@ -267,7 +300,7 @@ impl Recorder {
                     Ok(changed) => {
                         saved |= changed;
                         if saved {
-                            "Saved to chat history".to_string()
+                            "Messages saved locally".to_string()
                         } else if finished {
                             "No messages saved".into()
                         } else if ticks > 12 && capture.chat.native_id.is_empty() {
@@ -276,7 +309,7 @@ impl Recorder {
                             "Waiting for messages".into()
                         }
                     }
-                    Err(e) => format!("History unavailable ({e})"),
+                    Err(e) => format!("Could not save messages ({e})"),
                 };
                 if text != previous {
                     let _ = status.send(text.clone());
@@ -340,7 +373,9 @@ mod tests {
         let root = temp.path();
         let data = root.join("data");
         let mut launch = launch(root);
-        let mut capture = Capture::prepare(&Profile::Claude.into(), root, &mut launch).unwrap();
+        let mut capture = Capture::prepare(&Profile::Claude.into(), root, &mut launch, None)
+            .unwrap()
+            .unwrap();
         let id = capture.chat.id.clone();
         assert_eq!(launch.argv, ["agent", "--session-id", &id]);
         let db = History::open(&data).unwrap();
@@ -369,8 +404,29 @@ mod tests {
         writeln!(file).unwrap();
         assert!(capture.sync(&db, 0).unwrap());
         assert!(!capture.sync(&db, 0).unwrap());
+        let mut resumed_launch = self::launch(root);
+        let mut resumed = Capture::prepare(
+            &Profile::Claude.into(),
+            root,
+            &mut resumed_launch,
+            Some((id.clone(), id.clone())),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(resumed_launch.argv, ["agent", "--resume", &id]);
+        assert!(resumed.sync(&db, 0).unwrap());
+        assert_eq!(db.read(&id).unwrap().len(), 2);
         drop(db);
         fs::remove_file(path).unwrap();
+        assert!(
+            Capture::prepare(
+                &Profile::Claude.into(),
+                root,
+                &mut self::launch(root),
+                Some((id.clone(), id.clone()))
+            )
+            .is_err()
+        );
         assert_eq!(
             data.join("ryn.db").metadata().unwrap().permissions().mode() & 0o777,
             0o600
@@ -379,6 +435,11 @@ mod tests {
         let chats = db.list().unwrap();
         assert_eq!(chats.len(), 1);
         assert_eq!(chats[0].profile, "Claude");
+        assert_eq!(
+            chats[0].terminal.as_ref().unwrap().agent,
+            capture.profile.agent
+        );
+        assert!(!chats[0].managed);
         assert_eq!(chats[0].title, "What's the plan? 日本語");
         let saved = db.read(&id).unwrap();
         assert_eq!(saved.len(), 2);
@@ -392,7 +453,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let mut launch = launch(root);
-        let mut capture = Capture::prepare(&Profile::Codex.into(), root, &mut launch).unwrap();
+        let mut capture = Capture::prepare(&Profile::Codex.into(), root, &mut launch, None)
+            .unwrap()
+            .unwrap();
         let pid = std::process::id() as i32;
         let history = History::open(&root.join("data")).unwrap();
         let locks = root.join("thread-writer-locks");
@@ -448,7 +511,27 @@ mod tests {
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].text, "hello");
         assert_eq!(messages[1].text, "complete");
+        let mut resumed_launch = self::launch(root);
+        let mut resumed = Capture::prepare(
+            &Profile::Codex.into(),
+            root,
+            &mut resumed_launch,
+            Some((chat.clone(), id.clone())),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(resumed_launch.argv, ["agent", "--no-daemon", "resume", &id]);
+        resumed.sync(&history, pid).unwrap();
+        assert_eq!(history.read(chat).unwrap(), messages);
+        assert_eq!(history.list().unwrap().len(), 1);
         history.delete(chat).unwrap();
+        assert!(
+            history
+                .0
+                .query("SELECT chat FROM terminal_profiles", &[])
+                .unwrap()
+                .is_empty()
+        );
         assert!(history.list().unwrap().is_empty());
         assert!(history.read(chat).unwrap().is_empty());
         assert_eq!(codex_batch(root, &id, -1).unwrap().1, messages);
@@ -459,8 +542,16 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let mut launch = launch(root);
-        assert!(Capture::prepare(&Profile::Shell.into(), root, &mut launch).is_none());
-        assert!(Capture::prepare(&Profile::Custom.into(), root, &mut launch).is_none());
+        assert!(
+            Capture::prepare(&Profile::Shell.into(), root, &mut launch, None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            Capture::prepare(&Profile::Custom.into(), root, &mut launch, None)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(launch.argv, ["agent"]);
     }
 }

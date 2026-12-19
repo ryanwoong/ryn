@@ -479,13 +479,7 @@ impl App {
                 app.profile_menu(button, Some(&c));
             }));
         open.connect_clicked(clone!(@weak app,@weak c=>move |_|app.focus_chat(&c)));
-        close.connect_clicked(clone!(@weak app, @weak c => move |_| {
-            if c.busy() {
-                app.error("Stop this turn before closing the chat.");
-                return;
-            }
-            app.dismiss_chat(&c);
-        }));
+        close.connect_clicked(clone!(@weak app, @weak c => move |_| app.end_chat(&c)));
         c.selector.connect(app, Some(&c));
         Picker::connect(app, &c);
         c.send
@@ -520,6 +514,45 @@ impl App {
         self.chats.borrow_mut().insert(id.into(), c.clone());
         Ok(c)
     }
+    pub fn end_chat(self: &Rc<Self>, c: &Chat) {
+        let Some(folder) = &c.folder else { return };
+        if c.busy() {
+            return self.error("Stop this turn before ending the session.");
+        }
+        let saved = match History::open(&self.data).and_then(|db| db.binding(&c.id)) {
+            Ok(binding) => binding.is_some(),
+            Err(e) => return self.error(&format!("Could not check the saved conversation ({e})")),
+        };
+        let draft = !c.draft().is_empty();
+        let title = format!("Close {} in {}?", c.agent.name, crate::folder_name(folder));
+        if saved {
+            let warning = if draft {
+                " Your unsent draft will be lost."
+            } else {
+                ""
+            };
+            if !crate::dialogs::end_session(
+                &self.ui.window,
+                &format!("{title}\nYou can restore this conversation from Archive.{warning}"),
+            ) {
+                return;
+            }
+        } else if draft
+            && !self.confirm(
+                &format!("{title}\nYour draft will be lost. There are no messages to archive."),
+                "Discard draft",
+            )
+        {
+            return;
+        }
+        if !c.busy() {
+            self.dismiss_chat(c);
+            if self.ui.pages.visible_child().as_ref() == Some(self.ui.archive.upcast_ref()) {
+                self.show_archive();
+            }
+        }
+    }
+
     pub fn dismiss_chat(&self, c: &Chat) {
         if self.ui.pages.visible_child().as_ref() == Some(c.page.upcast_ref()) {
             self.go_home();
