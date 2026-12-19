@@ -137,7 +137,7 @@ fn profiles(app: &App) -> Vec<(String, String)> {
             app.agents
                 .borrow()
                 .iter()
-                .filter(|a| a.kind != Profile::Custom)
+                .filter(|a| a.kind.supports_chat())
                 .map(|a| (a.id.clone(), a.name.clone())),
         )
         .collect()
@@ -603,7 +603,7 @@ impl App {
         }
         page.show_all();
     }
-    fn save_work(self: &Rc<Self>, w: &Workspace) -> Result<()> {
+    pub(crate) fn save_work(self: &Rc<Self>, w: &Workspace) -> Result<()> {
         let old = Workspace::load(&self.config)?;
         let previous = self.chats.borrow().get(MAIN).cloned();
         if let Some(ref c) = previous
@@ -621,7 +621,10 @@ impl App {
             let visible = self.ui.pages.visible_child().as_ref() == Some(c.page.upcast_ref());
             self.dismiss_chat(&c);
             if visible {
-                self.open_main()
+                self.open_main();
+                if let Some(next) = self.chats.borrow().get(MAIN) {
+                    next.copy_draft_from(&c);
+                }
             }
         }
         Ok(())

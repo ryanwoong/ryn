@@ -1,5 +1,6 @@
 use crate::{
-    icons::{Icon, icon},
+    icons::{self, Icon, icon},
+    profile::Agent,
     view::{app_window, button, label, styled, tool},
 };
 use gtk::{
@@ -199,13 +200,25 @@ impl Choices {
         Self { popup, items }
     }
     pub fn add(&self, shape: Icon, text: &str) -> Button {
+        self.option(icon(shape, 16), text, false)
+    }
+    pub fn add_profile(&self, agent: &Agent, selected: bool) -> Button {
+        self.option(icons::agent(agent.kind, 16), &agent.name, selected)
+    }
+    fn option(&self, glyph: gtk::DrawingArea, text: &str, selected: bool) -> Button {
         let line = Box::new(Horizontal, 10);
-        line.add(&icon(shape, 16));
+        line.add(&glyph);
         let caption = label(text, "nav-label");
         caption.set_max_width_chars(46);
         caption.set_ellipsize(gtk::pango::EllipsizeMode::End);
         line.pack_start(&caption, true, true, 0);
+        if selected {
+            line.add(&label("✓", "nav-label"));
+        }
         let option = button("popup-option", &line);
+        if selected && let Some(accessible) = option.accessible() {
+            accessible.set_name(&format!("{text}, current profile"));
+        }
         option.set_tooltip_text(Some(text));
         let popup = &self.popup;
         option.connect_clicked(clone!(@weak popup=>move |_|popup.popdown()));

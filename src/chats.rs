@@ -26,6 +26,7 @@ pub struct Chat {
     pub delegated: bool,
     pub row: gtk::Box,
     pub page: gtk::Box,
+    profile: gtk::Button,
     status: gtk::Label,
     title: gtk::Label,
     transcript: gtk::TextView,
@@ -70,10 +71,26 @@ impl Chat {
     }
     fn lock(&self, busy: bool) {
         self.active.set(busy);
+        if self.id == MAIN {
+            self.profile.set_sensitive(!busy);
+        }
         self.cancel.set_sensitive(busy);
         self.cancel.set_visible(busy);
         self.send.set_visible(!busy);
         self.show_status(if busy { "Working…" } else { "Ready" });
+    }
+    fn draft(&self) -> glib::GString {
+        let buffer = self.entry.buffer().unwrap();
+        buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), false)
+            .unwrap_or_default()
+    }
+    pub fn copy_draft_from(&self, previous: &Chat) {
+        let buffer = self.entry.buffer().unwrap();
+        buffer.set_text(&previous.draft());
+        buffer.place_cursor(
+            &buffer.iter_at_offset(previous.entry.buffer().unwrap().cursor_position()),
+        );
     }
     fn append(&self, text: &str) {
         let buf = self.transcript.buffer().unwrap();
@@ -212,7 +229,7 @@ impl App {
         };
         let agent = workspace.resolve(&self.agents.borrow(), None, "", "");
         if let Ok(agent) = agent
-            && agent.kind != Profile::Custom
+            && agent.kind.supports_chat()
         {
             match self.managed(MAIN, None, agent, false) {
                 Ok(c) => self.focus_chat(&c),
@@ -236,10 +253,49 @@ impl App {
     }
 
     pub fn has_managed_profile(&self) -> bool {
-        self.agents
+        self.agents.borrow().iter().any(|a| a.kind.supports_chat())
+    }
+
+    pub fn profile_menu(self: &Rc<Self>, button: &gtk::Button, current: Option<&str>) {
+        let menu = crate::dialogs::Choices::new(button);
+        let mut active = None;
+        let app = self;
+        for agent in self
+            .agents
             .borrow()
             .iter()
-            .any(|a| a.kind != Profile::Custom)
+            .filter(|a| a.kind.supports_chat())
+        {
+            let selected = current == Some(agent.id.as_str());
+            let item = menu.add_profile(agent, selected);
+            if selected {
+                active = Some(item);
+            } else {
+                let id = agent.id.clone();
+                item.connect_clicked(clone!(@weak app => move |_| {
+                    if let Err(e) = app.switch_profile(&id) {
+                        app.error(&e);
+                    }
+                }));
+            }
+        }
+        menu.add(Icon::Settings, "Manage profiles…")
+            .connect_clicked(clone!(@weak app => move |_| app.open_settings(true)));
+        menu.open();
+        if let Some(item) = active {
+            item.grab_focus();
+        }
+    }
+
+    fn switch_profile(self: &Rc<Self>, id: &str) -> Result<()> {
+        let mut workspace = Workspace::load(&self.config)?;
+        workspace.profile = id.into();
+        workspace.model.clear();
+        self.save_work(&workspace)?;
+        if self.ui.main_setup.is_child_visible() {
+            self.open_main();
+        }
+        Ok(())
     }
 
     pub fn focus_chat(&self, c: &Chat) {
@@ -292,7 +348,7 @@ impl App {
         agent: Agent,
         delegated: bool,
     ) -> Result<Rc<Chat>> {
-        if matches!(agent.kind, Profile::Shell | Profile::Custom) {
+        if !agent.kind.supports_chat() {
             return Err("Choose Codex, Claude or Ryn Native for a managed chat.".into());
         }
         let previous = self.chats.borrow().get(id).cloned();
@@ -368,6 +424,7 @@ impl App {
             delegated,
             row,
             page,
+            profile,
             status,
             title,
             transcript,
@@ -388,7 +445,15 @@ impl App {
                 app.error(&e)
             }
         }));
-        profile.connect_clicked(clone!(@weak app => move |_| app.open_settings(false)));
+        if id == MAIN {
+            c.profile
+                .connect_clicked(clone!(@weak app, @weak c => move |button| {
+                    app.profile_menu(button, Some(&c.agent.id));
+                }));
+        } else {
+            c.profile
+                .connect_clicked(clone!(@weak app => move |_| app.open_settings(false)));
+        }
         open.connect_clicked(clone!(@weak app,@weak c=>move |_|app.focus_chat(&c)));
         close.connect_clicked(clone!(@weak app, @weak c => move |_| {
             if c.busy() {
@@ -400,15 +465,12 @@ impl App {
         Picker::connect(app, &c);
         c.send
             .connect_clicked(clone!(@weak app, @weak c => move |_| {
-                let buffer = c.entry.buffer().unwrap();
-                let text = buffer
-                    .text(&buffer.start_iter(), &buffer.end_iter(), false)
-                    .unwrap_or_default();
+                let text = c.draft();
                 if text.trim().is_empty() {
                     return;
                 }
                 match c.picker.submit(&app,&c, text.to_string()) {
-                    Ok(()) => buffer.set_text(""),
+                    Ok(()) => c.entry.buffer().unwrap().set_text(""),
                     Err(e) => app.error(&e),
                 }
             }));

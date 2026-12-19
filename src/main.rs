@@ -133,9 +133,9 @@ impl App {
         ui.orchestrator
             .connect_clicked(clone!(@weak app=>move |_| app.open_main()));
         ui.setup_profile
-            .connect_clicked(clone!(@weak app => move |_| {
+            .connect_clicked(clone!(@weak app => move |button| {
                 if app.has_managed_profile() {
-                    app.open_settings(false);
+                    app.profile_menu(button, None);
                 } else {
                     app.open_settings(true);
                     if app.ui.settings.profiles.add.is_sensitive() {

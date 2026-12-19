@@ -677,7 +677,9 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
         },
     );
     w.save(&app.config).unwrap();
-    Agent::save(&app.config, &[agent]).unwrap();
+    let mut other = Agent::from(Profile::Claude);
+    other.options.model = "sonnet".into();
+    Agent::save(&app.config, &[agent, other.clone()]).unwrap();
     app.refresh_profiles();
     app.open_settings(false);
     assert_eq!(app.ui.settings.tabs.current_page(), Some(0));
@@ -911,8 +913,66 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     assert!(!saved.monitor && saved.notify);
     assert_ne!(app.chats.borrow()[MAIN].page, parent.page);
     let parent = app.chats.borrow()[MAIN].clone();
+    let profile = find_widget::<gtk::Button>(parent.page.upcast_ref()).unwrap();
+    assert!(has_label(profile.upcast_ref(), &parent.agent.name));
     app.ask(&parent, "Continue".into(), None).unwrap();
+    assert!(!profile.is_sensitive());
     wait_for(|| !parent.busy());
+    assert!(profile.is_sensitive());
     assert_eq!(db.read(MAIN).unwrap().last().unwrap().text, "Continued");
     fixture.join().unwrap();
+
+    let draft = |chat: &chats::Chat| {
+        let composer = chat.page.children().pop().unwrap();
+        find_widget::<gtk::TextView>(&composer)
+            .unwrap()
+            .buffer()
+            .unwrap()
+    };
+    draft(&parent).set_text("Unsent draft");
+    profile.emit_clicked();
+    let menu = gtk::grab_get_current().unwrap();
+    assert!(click_label(&menu, &parent.agent.name));
+    wait_for(|| !menu.is_mapped());
+    assert_eq!(Workspace::load(&app.config).unwrap().model, "switched");
+    profile.emit_clicked();
+    assert!(!app.ui.settings.modal.is_open());
+    let menu = gtk::grab_get_current().unwrap();
+    assert!(has_label(&menu, "✓"));
+    assert!(has_label(&menu, "Manage profiles…"));
+    assert!(click_label(&menu, &other.name));
+    let switched = app.chats.borrow()[MAIN].clone();
+    assert!(switched.page.is_child_visible());
+    assert!(!app.ui.settings.modal.is_open());
+    assert_eq!(switched.agent, other);
+    let saved = Workspace::load(&app.config).unwrap();
+    assert_eq!(saved.profile, other.id);
+    assert!(saved.model.is_empty());
+    assert_eq!(saved.projects[folder].profile, parent.agent.id);
+    let buffer = draft(&switched);
+    assert_eq!(
+        buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), false)
+            .unwrap(),
+        "Unsent draft"
+    );
+    let transcript = find_widget::<gtk::TextView>(switched.page.upcast_ref())
+        .unwrap()
+        .buffer()
+        .unwrap();
+    assert!(
+        transcript
+            .text(&transcript.start_iter(), &transcript.end_iter(), false)
+            .unwrap()
+            .contains("Continued")
+    );
+    wait_for(|| !menu.is_mapped());
+    assert!(click_label(switched.page.upcast_ref(), &other.name));
+    let menu = gtk::grab_get_current().unwrap();
+    let focused = app.ui.window.focused_widget().unwrap();
+    assert!(has_label(&focused, &other.name) && has_label(&focused, "✓"));
+    assert!(click_label(&menu, "Manage profiles…"));
+    assert!(app.ui.settings.modal.is_open());
+    assert_eq!(app.ui.settings.tabs.current_page(), Some(1));
+    app.close_settings();
 }
