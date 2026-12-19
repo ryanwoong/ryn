@@ -13,7 +13,7 @@ cargo run --locked -- ~/repos/my-project
 
 On startup, **Home** lists only projects you have added. Press **Ctrl + Shift + H** to return to Home. Select **Add project** to register an existing folder. Passing a folder on the command line focuses its **+** button on Home. If the folder isn’t registered, ryn asks before adding it. Starting ryn inside a repository never registers that folder automatically.
 
-Click a project folder in Home or the sidebar to collapse or expand its sidebar list of chats and terminals. Your current session stays open. Click a session to switch to it, or click **+** beside a project to start a chat with its default profile. The sidebar **+** appears on hover. Use the × on a Home row to remove its saved path. Files, active sessions and agent history stay intact.
+Click a project folder in Home or the sidebar to collapse or expand its sidebar list of chats and terminals. Your current session stays open. Click a session to switch to it, or click **+** beside a project to choose **Open terminal** or start a chat with an allowed agent profile. If the project overrides its default profile’s model, choose **Project default** to use that model. The sidebar **+** appears on hover. Use the × on a Home row to remove its saved path. Files, active sessions and agent history stay intact.
 
 Confirmations, approvals, alerts, editors and file pickers open inside the main window. In a picker, use **Ctrl + L** to enter a path, **Ctrl + F** to filter the current folder, **Ctrl + H** to show hidden items and **Alt + ↑** to go up a directory. Double-click a folder to open it. Select a folder once to choose it, or leave the selection empty to use the current folder. Press **Esc** to cancel.
 
@@ -85,7 +85,7 @@ Authentication stays with the installed harness. Use credentials authorized for 
 
 ## Agent profiles
 
-Open **Settings → Agents → Agent profiles → Add profile** or click **+** beside a project to create your first profile. Choose an agent, give the profile a unique name and click **Create profile**. Select **Make default** to change the launcher for future chats. The first profile is the default. The pencil opens editing and removal. Removing the default promotes the next profile.
+Open **Settings → Agents → Agent profiles → Add profile** or click **+** beside a project and choose **Add profile…** to create your first profile. Choose an agent, give the profile a unique name and click **Create profile**. Select **Make default** to change the launcher for future chats. The first profile is the default. The pencil opens editing and removal. Removing the default promotes the next profile.
 
 - **Codex** and **Claude** support local chat history. Use **Default** for your CLI login. Set an optional CLI config folder for a separate account. This sets `CODEX_HOME` or `CLAUDE_CONFIG_DIR` for checks, sign-in and chats.
 - Choose **Custom** under **Configuration** to change how Codex or Claude starts while keeping chat capture. For direct terminal chats, ryn adds `--no-daemon` to Codex and `--session-id <uuid>` to Claude.
@@ -132,7 +132,7 @@ Adjust the paths, arguments and mappings for your setup. Start the router separa
 | Ctrl + Shift + H     | Home                          |
 | Ctrl + Shift + Y     | Archive                       |
 | Ctrl + Shift + O     | Add project                   |
-| Ctrl + Shift + N     | New chat                      |
+| Ctrl + Shift + N     | Choose a terminal or profile  |
 | Ctrl + Shift + T     | Open terminal                 |
 | Ctrl + Shift + W     | Close active session          |
 | Ctrl + Shift + C / V | Copy or paste in the terminal |

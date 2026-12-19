@@ -97,7 +97,7 @@ impl Landing {
         let collection = Box::new(Vertical, 0);
         collection.add(&label("Your projects", "heading"));
         collection.add(&label(
-            "Use + beside a project to start a new chat.",
+            "Use + beside a project to open a terminal or choose an agent profile.",
             "subtitle",
         ));
         let list = styled(Box::new(Vertical, 8), "project-list");
@@ -244,7 +244,8 @@ impl Landing {
         let open = button("project-open", &content);
         folder.set_tooltip_text(Some(&format!("{path}\nRight-click for project options")));
         open.set_tooltip_text(Some(&format!("{path}\nToggle sessions in the sidebar")));
-        let hint = format!("New chat in {name}");
+        let hint = format!("Open a terminal or start a chat in {name}");
+        new_chat.set_tooltip_text(Some(&hint));
         let home_new_chat = tool(Icon::Plus, &hint);
         for create in [&new_chat, &home_new_chat] {
             if let Some(accessible) = create.accessible() {

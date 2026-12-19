@@ -122,6 +122,11 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     let plus = app.project_links.borrow()[0].1.home_new_chat.clone();
     plus.grab_focus();
     plus.emit_clicked();
+    let menu = gtk::grab_get_current().unwrap();
+    assert!(has_label(&menu, "Open terminal"));
+    assert!(!settings.modal.is_open());
+    assert!(click_label(&menu, "Add profile…"));
+    wait_for(|| !menu.is_mapped());
     assert!(settings.modal.is_open());
     assert!(!plus.is_sensitive());
     let panel = &settings.profiles;
@@ -434,6 +439,10 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     assert!(app.sessions.borrow().is_empty());
     let plus = app.project_links.borrow()[0].1.home_new_chat.clone();
     plus.emit_clicked();
+    let menu = gtk::grab_get_current().unwrap();
+    assert!(has_label(&menu, "Work"));
+    assert!(app.ui.landing.page.is_child_visible());
+    assert!(click_label(&menu, "Personal"));
     wait_for(|| app.sessions.borrow().first().is_some_and(|s| !s.live.get()));
     app.go_home();
     let group = session_group(&app.sessions.borrow()[0].row);
@@ -483,6 +492,23 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     app.go_home();
     assert!(app.ui.landing.page.is_child_visible());
     assert!(!app.ui.project_crumb.is_visible());
+    Agent::save(&config, &[]).unwrap();
+    app.refresh_profiles();
+    plus.emit_clicked();
+    let menu = gtk::grab_get_current().unwrap();
+    assert!(click_label(&menu, "Open terminal"));
+    wait_for(|| !app.sessions.borrow().is_empty());
+    let id = {
+        let sessions = app.sessions.borrow();
+        assert_eq!(sessions[0].folder, initial);
+        assert!(sessions[0].recorder.is_none());
+        sessions[0].id
+    };
+    glib::idle_add_local_once(|| {
+        let prompt = record_editor("End session");
+        assert!(click_label(prompt.upcast_ref(), "End session"));
+    });
+    app.close(id);
     native_workspace(&app, &initial);
 }
 
@@ -820,16 +846,26 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     link.emit_clicked();
     assert!(app.chats.borrow().is_empty());
     let active_page = app.ui.pages.visible_child();
-    app.project_menu(&link, folder).unwrap();
+    app.project_menu(&link, folder);
     let menu = gtk::grab_get_current().unwrap();
     assert!(has_label(&menu, "Open terminal"));
     assert!(has_label(&menu, "Project defaults…"));
-    assert!(has_label(&menu, &format!("New chat with {}", other.name)));
+    assert!(has_label(&menu, &other.name));
     menu.downcast_ref::<gtk::Popover>().unwrap().popdown();
     wait_for(|| !menu.is_mapped());
     assert_eq!(app.ui.pages.visible_child(), active_page);
+    let mut restricted = w.clone();
+    restricted.projects.get_mut(folder).unwrap().allowed = vec![w.profile.clone()];
+    restricted.save(&app.config).unwrap();
     let plus = app.project_links.borrow()[0].1.new_chat.clone();
     plus.emit_clicked();
+    let menu = gtk::grab_get_current().unwrap();
+    assert!(app.chats.borrow().is_empty());
+    assert!(has_label(&menu, "Open terminal"));
+    assert!(!has_label(&menu, &other.name));
+    assert!(click_label(&menu, "Project default · Ryn Native (worker)"));
+    wait_for(|| !menu.is_mapped());
+    w.save(&app.config).unwrap();
     let direct = app.chats.borrow().values().next().unwrap().clone();
     assert_eq!(direct.folder.as_deref(), Some(folder));
     assert_eq!(direct.selected_agent().options.model, "worker");
@@ -848,6 +884,10 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
         gdk::keys::constants::N,
         gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK,
     );
+    let menu = gtk::grab_get_current().unwrap();
+    assert_eq!(app.chats.borrow().len(), 1);
+    assert!(click_label(&menu, "Ryn Native"));
+    wait_for(|| !menu.is_mapped());
     let next = app
         .chats
         .borrow()
@@ -860,6 +900,7 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
         Some(next.page.upcast_ref())
     );
     assert_eq!(next.folder, direct.folder);
+    assert_eq!(next.selected_agent().options.model, "main");
     app.focus_chat(&direct);
     let group = session_group(&direct.row);
     link.emit_clicked();

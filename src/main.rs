@@ -218,7 +218,7 @@ impl App {
             gdk::keys::constants::N => {
                 let folder = self.folder.borrow().clone();
                 if let Some(path) = folder.filter(|path| self.registered(path)) {
-                    self.new_chat(&path);
+                    self.project_menu(&self.ui.project_crumb, &path);
                 } else {
                     self.go_home();
                 }
@@ -311,7 +311,7 @@ impl App {
             highlight(&link.row, self.folder.borrow().as_ref() == Some(&path));
             for button in [&link.new_chat, &link.home_new_chat] {
                 button.connect_clicked(
-                    clone!(@weak app, @strong path => move |_| app.new_chat(&path)),
+                    clone!(@weak app, @strong path => move |button| app.project_menu(button, &path)),
                 );
             }
             let folder = &link.folder;
@@ -326,7 +326,7 @@ impl App {
                 button.connect_button_press_event(
                     clone!(@weak app, @strong path => @default-return Propagation::Proceed, move |button, event| {
                         if event.button() == 3 {
-                            if let Err(e) = app.project_menu(button, &path) { app.error(&e); }
+                            app.project_menu(button, &path);
                             return Propagation::Stop;
                         }
                         Propagation::Proceed
@@ -357,19 +357,6 @@ impl App {
             && let Some((_, link)) = self.project_links.borrow().iter().find(|(p, _)| p == path)
         {
             link.home_new_chat.grab_focus();
-        }
-    }
-
-    fn new_chat(self: &Rc<Self>, path: &Path) {
-        if self.agents.borrow().is_empty() {
-            self.create_profile();
-            return;
-        }
-        match workspace::Workspace::load(&self.config)
-            .and_then(|w| w.resolve(&self.agents.borrow(), Some(path), "", ""))
-        {
-            Ok(agent) => self.launch(path, agent),
-            Err(e) => self.error(&e),
         }
     }
 
@@ -528,34 +515,50 @@ impl App {
         }
     }
 
-    fn project_menu(self: &Rc<Self>, button: &gtk::Button, path: &Path) -> workspace::Result<()> {
-        let w = workspace::Workspace::load(&self.config)?;
-        let menu = dialogs::Choices::new(button);
+    fn project_menu(self: &Rc<Self>, anchor: &impl IsA<gtk::Widget>, path: &Path) {
+        let w = match workspace::Workspace::load(&self.config) {
+            Ok(w) => w,
+            Err(e) => return self.error(&e),
+        };
+        let menu = dialogs::Choices::new(anchor);
         let agents = self.agents.borrow();
         let app = self;
         let folder = path.to_path_buf();
-        for agent in agents.iter() {
-            let Ok(selected) = w.resolve(&agents, Some(path), &agent.id, "") else {
-                continue;
-            };
-            let item = menu.add(
-                icons::Icon::Agents,
-                &format!("New chat with {}", agent.name),
-            );
-            item.connect_clicked(clone!(@weak app, @strong folder => move |_| {
-                app.launch(&folder, selected.clone());
-            }));
-        }
         menu.add(icons::Icon::Shell, "Open terminal")
             .connect_clicked(clone!(@weak app, @strong folder => move |_| {
                 app.launch(&folder, Profile::Shell.into());
             }));
+        let add_chat = |agent: Agent, title: &str| {
+            let item = menu.option(icons::agent(agent.kind, 16), title, false);
+            item.connect_clicked(clone!(@weak app, @strong folder => move |_| {
+                app.launch(&folder, agent.clone());
+            }));
+        };
+        if let Ok(default) = w.resolve(&agents, Some(path), "", "")
+            && agents
+                .iter()
+                .any(|agent| agent.id == default.id && agent.options.model != default.options.model)
+        {
+            let title = format!(
+                "Project default · {} ({})",
+                default.name, default.options.model
+            );
+            add_chat(default, &title);
+        }
+        for agent in agents.iter() {
+            if let Ok(selected) = w.resolve(&agents, Some(path), &agent.id, "") {
+                add_chat(selected, &agent.name);
+            }
+        }
+        if agents.is_empty() {
+            menu.add(icons::Icon::Plus, "Add profile…")
+                .connect_clicked(clone!(@weak app => move |_| app.create_profile()));
+        }
         menu.add(icons::Icon::Settings, "Project defaults…")
             .connect_clicked(clone!(@weak app => move |_| {
                 app.open_workspace_settings(preferences::Section::Projects, &folder.to_string_lossy());
             }));
         menu.open();
-        Ok(())
     }
 
     fn open_shell(self: &Rc<Self>) {

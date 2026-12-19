@@ -187,7 +187,7 @@ pub struct Choices {
     pub items: Box,
 }
 impl Choices {
-    pub fn new(anchor: &Button) -> Self {
+    pub fn new(anchor: &impl IsA<Widget>) -> Self {
         let popup = styled(gtk::Popover::new(Some(anchor)), "ryn-choices");
         popup.set_position(gtk::PositionType::Bottom);
         // GTK still dispatches pointer events during the closing animation.
@@ -199,6 +199,8 @@ impl Choices {
         let items = Box::new(Vertical, 3);
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroll.set_propagate_natural_width(true);
+        scroll.set_max_content_width(480);
         scroll.set_propagate_natural_height(true);
         scroll.set_max_content_height(320);
         scroll.add(&items);
