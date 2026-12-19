@@ -6,7 +6,7 @@ use crate::{
     profile::{Agent, Profile},
     workspace::{Result, Workspace},
 };
-pub use native::{models, probe};
+pub use native::{catalog, probe};
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
 use tokio::sync::oneshot;

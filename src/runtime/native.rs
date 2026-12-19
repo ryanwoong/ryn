@@ -71,13 +71,6 @@ fn signed(req: reqwest::RequestBuilder, secret: &str) -> reqwest::RequestBuilder
         req.bearer_auth(secret)
     }
 }
-pub fn models(p: &Provider) -> Result<Vec<String>> {
-    Ok(catalog(p)?
-        .models
-        .into_iter()
-        .map(|model| model.id)
-        .collect())
-}
 pub fn catalog(p: &Provider) -> Result<super::models::Catalog> {
     let key = auth(p)?;
     super::run(async {

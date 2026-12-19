@@ -318,7 +318,7 @@ impl App {
         if !target.is_empty() {
             let discover = action(form, "Test connection and list models");
             let results = Box::new(Vertical, 6);
-            let result = text(&results, "Discovered model IDs", "");
+            let result = text(&results, "Models and reported token limits", "");
             result.set_editable(false);
             results.show_all();
             results.set_no_show_all(true);
@@ -332,8 +332,18 @@ impl App {
                 let p = p.clone();
                 let result = result.clone();
                 glib::MainContext::default().spawn_local(async move {
-                    let msg = match gtk::gio::spawn_blocking(move || crate::runtime::models(&p)).await {
-                        Ok(Ok(ids)) => format!("Connected · {} models\n{}", ids.len(), ids.join("\n")),
+                    let msg = match gtk::gio::spawn_blocking(move || crate::runtime::catalog(&p)).await {
+                        Ok(Ok(catalog)) => {
+                            let mut lines = vec![format!("Connected · {} models", catalog.models.len())];
+                            for model in catalog.models {
+                                lines.push(model.id);
+                                let limits = model.limits.summary();
+                                if !limits.is_empty() {
+                                    lines.push(format!("    {limits}"));
+                                }
+                            }
+                            lines.join("\n")
+                        }
                         Ok(Err(e)) => e,
                         Err(_) => "Discovery failed".into(),
                     };

@@ -18,6 +18,76 @@ pub struct Model {
     pub resolved: String,
     pub efforts: Option<Vec<String>>,
     pub default_effort: String,
+    pub limits: Limits,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Limits {
+    pub context: Option<u32>,
+    pub input: Option<u32>,
+    pub output: Option<u32>,
+}
+
+impl Limits {
+    fn parse(item: &Value) -> Self {
+        let tokens = |value: &Value| {
+            let n = value
+                .as_u64()
+                .or_else(|| value.as_str()?.trim().parse().ok())?;
+            u32::try_from(n).ok().filter(|&n| n > 0)
+        };
+        let limit = |keys: &[&str], short: &str| {
+            [
+                item,
+                &item["top_provider"],
+                &item["model_info"],
+                &item["metadata"],
+                &item["limits"],
+                &item["meta"],
+            ]
+            .into_iter()
+            .find_map(|source| keys.iter().find_map(|key| tokens(&source[*key])))
+            .or_else(|| tokens(&item["limit"][short]))
+        };
+        Self {
+            context: limit(
+                &[
+                    "loaded_context_length",
+                    "max_model_len",
+                    "n_ctx",
+                    "context_length",
+                    "context_window",
+                    "max_context_length",
+                    "max_context_window",
+                    "max_context_tokens",
+                    "context_window_tokens",
+                ],
+                "context",
+            ),
+            input: limit(&["max_input_tokens", "max_prompt_tokens"], "input"),
+            output: limit(&["max_output_tokens", "max_completion_tokens"], "output"),
+        }
+    }
+
+    pub fn summary(&self) -> String {
+        [
+            ("context", self.context),
+            ("max input", self.input),
+            ("max output", self.output),
+        ]
+        .into_iter()
+        .filter_map(|(label, value)| {
+            let mut digits = value?.to_string();
+            let mut index = digits.len();
+            while index > 3 {
+                index -= 3;
+                digits.insert(index, ',');
+            }
+            Some(format!("{digits} {label} tokens"))
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+    }
 }
 
 fn text(value: &Value) -> &str {
@@ -107,6 +177,11 @@ impl Catalog {
                 resolved: text(&item["resolvedModel"]).into(),
                 efforts,
                 default_effort: text(&item["defaultReasoningEffort"]).into(),
+                limits: if kind == Profile::Native {
+                    Limits::parse(item)
+                } else {
+                    Limits::default()
+                },
             });
         }
         Ok(catalog)
@@ -136,6 +211,50 @@ pub fn discover(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn provider_token_limits_are_per_model_and_keep_input_separate() {
+        let catalog = Catalog::parse(Profile::Native, &json!([
+            {"id":"local","max_model_len":32768,"context_length":131072,"max_output_tokens":4096},
+            {"id":"routed","context_length":"1000000","top_provider":{"max_completion_tokens":8192}},
+            {"id":"input-only","model_info":{"max_input_tokens":512}},
+            {"id":"nested","metadata":{"context_window":128000}},
+            {"id":"lan","limit":{"context":204800,"output":204792}},
+        ])).unwrap();
+        let limits = |id| &catalog.lookup(id).unwrap().limits;
+        assert_eq!(
+            limits("local").summary(),
+            "32,768 context tokens · 4,096 max output tokens"
+        );
+        assert_eq!(
+            limits("routed").summary(),
+            "1,000,000 context tokens · 8,192 max output tokens"
+        );
+        assert_eq!(limits("input-only").context, None);
+        assert_eq!(limits("input-only").summary(), "512 max input tokens");
+        assert_eq!(limits("nested").context, Some(128000));
+        assert_eq!(
+            limits("lan").summary(),
+            "204,800 context tokens · 204,792 max output tokens"
+        );
+    }
+
+    #[test]
+    fn missing_or_invalid_limits_do_not_break_discovery() {
+        let catalog = Catalog::parse(Profile::Native, &json!([
+            {"id":"plain","object":"model","owned_by":"local"},
+            {"id":"invalid","context_length":-1,"max_model_len":0,"max_input_tokens":"unknown","max_output_tokens":1.5},
+            {"id":"ambiguous","max_tokens":100,"meta":{"n_ctx_train":131072}},
+            {"id":"overflow","max_context_tokens":4294967296_u64,"max_completion_tokens":"0"}
+        ])).unwrap();
+        assert_eq!(catalog.models.len(), 4);
+        assert!(
+            catalog
+                .models
+                .iter()
+                .all(|model| model.limits.summary().is_empty())
+        );
+    }
 
     #[test]
     fn model_specific_levels_and_defaults() {

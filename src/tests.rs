@@ -735,7 +735,21 @@ fn settings_records(app: &Rc<App>) {
     assert!(find_widget::<gtk::Entry>(page).is_none());
     assert!(click_label(page, "fixture"));
     let edit = record_editor("Edit provider");
-    assert!(click_label(edit.upcast_ref(), "Cancel"));
+    assert!(click_label(
+        edit.upcast_ref(),
+        "Test connection and list models"
+    ));
+    let result = find_widget::<gtk::TextView>(edit.upcast_ref())
+        .unwrap()
+        .buffer()
+        .unwrap();
+    wait_for(|| {
+        result
+            .text(&result.start_iter(), &result.end_iter(), false)
+            .unwrap()
+            .contains("128,000 context tokens · 8,192 max output tokens")
+    });
+    click_backdrop(&app.ui.window, false);
     wait_for(|| !edit.is_visible());
     assert!(click_label(page, "Add provider"));
     let provider = record_editor("Add provider");
@@ -874,12 +888,8 @@ fn assert_session_folder(row: &gtk::Box, folder: &str) {
 
 fn native_workspace(app: &Rc<App>, folder: &Path) {
     use crate::workspace::{MAIN, Policy, Project, Provider, Workspace};
-    use serde_json::{Value, json};
-    use std::{
-        io::{BufRead, BufReader, Read, Write},
-        net::TcpListener,
-    };
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    use serde_json::json;
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let mut agent = Agent::from(Profile::Native);
     agent.options.provider = "fixture".into();
     agent.options.model = "main".into();
@@ -895,6 +905,7 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
             secret: String::new(),
         },
     );
+    let fixture = native_server(server, folder.to_path_buf());
     w.permissions.insert("create_chat".into(), Policy::Ask);
     w.projects.insert(
         folder.into(),
@@ -1042,7 +1053,6 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
         assert!(click_label(page.upcast_ref(), section));
     }
     app.close_settings();
-    let path = folder.to_path_buf();
     let worker_skill = folder.join(".ryn/skills/ryn-worker");
     fs::create_dir_all(&worker_skill).unwrap();
     fs::write(
@@ -1050,121 +1060,6 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
         "---\ndescription: Worker fixture\n---\nWorker task is $ARGUMENTS",
     )
     .unwrap();
-    let fixture = thread::spawn(move || {
-        let mut i = 0;
-        while i < 6 {
-            let (mut conn, _) = server.accept().unwrap();
-            let mut reader = BufReader::new(&mut conn);
-            let mut len = 0;
-            let mut discovery = false;
-            loop {
-                let mut line = String::new();
-                reader.read_line(&mut line).unwrap();
-                if line.trim().is_empty() {
-                    break;
-                }
-                discovery |= line.starts_with("GET /v1/models ");
-                if let Some(v) = line.to_lowercase().strip_prefix("content-length: ") {
-                    len = v.trim().parse().unwrap()
-                }
-            }
-            if discovery {
-                let models = json!({"data":[
-                    {"id":"main","supported_reasoning_efforts":["low","high"]},
-                    {"id":"worker","supported_reasoning_efforts":["low"]},
-                    {"id":"selected","supported_reasoning_efforts":["high","max"]}
-                ]})
-                .to_string();
-                write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{models}",models.len()).unwrap();
-                continue;
-            }
-            let mut data = vec![0; len];
-            reader.read_exact(&mut data).unwrap();
-            let req: Value = serde_json::from_slice(&data).unwrap();
-            let msgs = &req["messages"];
-            let response = if i == 0 {
-                assert_eq!(req["model"], "main");
-                assert_eq!(req["reasoning_effort"], "high");
-                assert!(
-                    msgs[0]["content"]
-                        .as_str()
-                        .unwrap()
-                        .contains("coordinate work")
-                );
-                assert!(
-                    msgs[1]["content"]
-                        .as_str()
-                        .unwrap()
-                        .contains("Delegate this request. Check files")
-                );
-                let args = json!({"project":path,"query":"ryn-worker"}).to_string();
-                let msg = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"list","function":{"name":"ryn_list_skills","arguments":args}}]},"finish_reason":"tool_calls"}]});
-                format!("data: {msg}\n\ndata: [DONE]\n\n")
-            } else if i == 1 {
-                let result = msgs[3]["content"].as_str().unwrap();
-                assert!(!result.contains("Worker task is"));
-                let result: Value = serde_json::from_str(result).unwrap();
-                let selected = &result["skills"][0];
-                assert_eq!(selected["skill"], "ryn-worker");
-                assert!(
-                    selected["skill_id"]
-                        .as_str()
-                        .unwrap()
-                        .contains(".ryn/skills/ryn-worker/")
-                );
-                let args = json!({"project":path,"message":"Test assignment","skill":selected["skill"],"skill_id":selected["skill_id"]}).to_string();
-                let msg = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"first","function":{"name":"ryn_create_","arguments":""}}]}}]});
-                let rest = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"chat","arguments":args}}]},"finish_reason":"tool_calls"}]});
-                format!("data: {msg}\n\ndata: {rest}\n\ndata: [DONE]\n\n")
-            } else {
-                let text = match req["model"].as_str().unwrap() {
-                    "worker" | "selected" => {
-                        if i == 4 {
-                            assert_eq!(req["model"], "selected");
-                            assert_eq!(req["reasoning_effort"], "max");
-                        } else {
-                            assert!(req.get("reasoning_effort").is_none());
-                        }
-                        assert!(
-                            msgs[0]["content"]
-                                .as_str()
-                                .unwrap()
-                                .contains("worker rules")
-                        );
-                        let prompt = msgs.as_array().unwrap().last().unwrap()["content"]
-                            .as_str()
-                            .unwrap();
-                        let expected = if i == 4 {
-                            "Follow up"
-                        } else {
-                            "Test assignment"
-                        };
-                        assert!(prompt.ends_with(&format!("Worker task is {expected}")));
-                        "Work done"
-                    }
-                    "main" => {
-                        assert_eq!(msgs[5]["role"], "tool");
-                        assert!(msgs[5]["content"].as_str().unwrap().contains("Working"));
-                        "Assigned"
-                    }
-                    "switched" => {
-                        assert!(
-                            msgs.as_array()
-                                .unwrap()
-                                .iter()
-                                .any(|m| m["content"] == "Assigned")
-                        );
-                        "Continued"
-                    }
-                    _ => panic!(),
-                };
-                let msg = json!({"choices":[{"delta":{"content":text},"finish_reason":"stop"}],"usage":{"total_tokens":40}});
-                format!("data: {msg}\n\ndata: [DONE]\n\n")
-            };
-            write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{response}",response.len()).unwrap();
-            i += 1;
-        }
-    });
     app.ui.orchestrator.emit_clicked();
     let parent = app.chats.borrow()[MAIN].clone();
     let list = find_widget::<gtk::ListBox>(parent.page.upcast_ref()).unwrap();
@@ -1380,4 +1275,124 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     assert!(app.ui.settings.modal.is_open());
     assert_eq!(app.ui.settings.tabs.current_page(), Some(1));
     app.close_settings();
+}
+
+fn native_server(server: std::net::TcpListener, path: PathBuf) -> thread::JoinHandle<()> {
+    use serde_json::{Value, json};
+    use std::io::{BufRead, BufReader, Read, Write};
+    thread::spawn(move || {
+        let mut i = 0;
+        while i < 6 {
+            let (mut conn, _) = server.accept().unwrap();
+            let mut reader = BufReader::new(&mut conn);
+            let mut len = 0;
+            let mut discovery = false;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                discovery |= line.starts_with("GET /v1/models ");
+                if let Some(v) = line.to_lowercase().strip_prefix("content-length: ") {
+                    len = v.trim().parse().unwrap()
+                }
+            }
+            if discovery {
+                let models = json!({"data":[
+                    {"id":"main","context_length":128000,"max_output_tokens":8192,"supported_reasoning_efforts":["low","high"]},
+                    {"id":"worker","max_model_len":32768,"supported_reasoning_efforts":["low"]},
+                    {"id":"selected","context_window":65536,"supported_reasoning_efforts":["high","max"]}
+                ]})
+                .to_string();
+                write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{models}",models.len()).unwrap();
+                continue;
+            }
+            let mut data = vec![0; len];
+            reader.read_exact(&mut data).unwrap();
+            let req: Value = serde_json::from_slice(&data).unwrap();
+            let msgs = &req["messages"];
+            let response = if i == 0 {
+                assert_eq!(req["model"], "main");
+                assert_eq!(req["reasoning_effort"], "high");
+                assert!(
+                    msgs[0]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("coordinate work")
+                );
+                assert!(
+                    msgs[1]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Delegate this request. Check files")
+                );
+                let args = json!({"project":path,"query":"ryn-worker"}).to_string();
+                let msg = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"list","function":{"name":"ryn_list_skills","arguments":args}}]},"finish_reason":"tool_calls"}]});
+                format!("data: {msg}\n\ndata: [DONE]\n\n")
+            } else if i == 1 {
+                let result = msgs[3]["content"].as_str().unwrap();
+                assert!(!result.contains("Worker task is"));
+                let result: Value = serde_json::from_str(result).unwrap();
+                let selected = &result["skills"][0];
+                assert_eq!(selected["skill"], "ryn-worker");
+                assert!(
+                    selected["skill_id"]
+                        .as_str()
+                        .unwrap()
+                        .contains(".ryn/skills/ryn-worker/")
+                );
+                let args = json!({"project":path,"message":"Test assignment","skill":selected["skill"],"skill_id":selected["skill_id"]}).to_string();
+                let msg = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"first","function":{"name":"ryn_create_","arguments":""}}]}}]});
+                let rest = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"chat","arguments":args}}]},"finish_reason":"tool_calls"}]});
+                format!("data: {msg}\n\ndata: {rest}\n\ndata: [DONE]\n\n")
+            } else {
+                let text = match req["model"].as_str().unwrap() {
+                    "worker" | "selected" => {
+                        if i == 4 {
+                            assert_eq!(req["model"], "selected");
+                            assert_eq!(req["reasoning_effort"], "max");
+                        } else {
+                            assert!(req.get("reasoning_effort").is_none());
+                        }
+                        assert!(
+                            msgs[0]["content"]
+                                .as_str()
+                                .unwrap()
+                                .contains("worker rules")
+                        );
+                        let prompt = msgs.as_array().unwrap().last().unwrap()["content"]
+                            .as_str()
+                            .unwrap();
+                        let expected = if i == 4 {
+                            "Follow up"
+                        } else {
+                            "Test assignment"
+                        };
+                        assert!(prompt.ends_with(&format!("Worker task is {expected}")));
+                        "Work done"
+                    }
+                    "main" => {
+                        assert_eq!(msgs[5]["role"], "tool");
+                        assert!(msgs[5]["content"].as_str().unwrap().contains("Working"));
+                        "Assigned"
+                    }
+                    "switched" => {
+                        assert!(
+                            msgs.as_array()
+                                .unwrap()
+                                .iter()
+                                .any(|m| m["content"] == "Assigned")
+                        );
+                        "Continued"
+                    }
+                    _ => panic!(),
+                };
+                let msg = json!({"choices":[{"delta":{"content":text},"finish_reason":"stop"}],"usage":{"total_tokens":40}});
+                format!("data: {msg}\n\ndata: [DONE]\n\n")
+            };
+            write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{response}",response.len()).unwrap();
+            i += 1;
+        }
+    })
 }
