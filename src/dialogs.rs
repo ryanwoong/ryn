@@ -223,20 +223,16 @@ impl Choices {
         self.option(icons::agent(agent.kind, 16), &agent.name, selected)
     }
     pub fn option(&self, glyph: gtk::DrawingArea, text: &str, selected: bool) -> Button {
-        let line = Box::new(Horizontal, 10);
-        line.add(&glyph);
-        let caption = label(text, "nav-label");
-        caption.set_max_width_chars(46);
-        caption.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        line.pack_start(&caption, true, true, 0);
-        if selected {
-            line.add(&label("✓", "nav-label"));
-        }
-        let option = button("popup-option", &line);
-        if selected && let Some(accessible) = option.accessible() {
-            accessible.set_name(&format!("{text}, selected"));
-        }
-        option.set_tooltip_text(Some(text));
+        self.detailed_option(glyph, text, "", selected)
+    }
+    pub fn detailed_option(
+        &self,
+        glyph: gtk::DrawingArea,
+        text: &str,
+        detail: &str,
+        selected: bool,
+    ) -> Button {
+        let option = choice_button(glyph, text, detail, selected);
         let popup = &self.popup;
         option.connect_clicked(clone!(@weak popup=>move |_|popup.popdown()));
         self.items.add(&option);
@@ -246,4 +242,42 @@ impl Choices {
         self.popup.show_all();
         self.popup.popup();
     }
+}
+
+fn choice_button(glyph: gtk::DrawingArea, text: &str, detail: &str, selected: bool) -> Button {
+    let line = Box::new(Horizontal, 10);
+    line.add(&glyph);
+    let caption = label(text, "nav-label");
+    caption.set_max_width_chars(46);
+    caption.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    let mut tooltip = text.to_owned();
+    if detail.is_empty() {
+        line.pack_start(&caption, true, true, 0);
+    } else {
+        let captions = Box::new(Vertical, 2);
+        captions.add(&caption);
+        let note = label(detail, "muted");
+        note.set_line_wrap(true);
+        note.set_max_width_chars(52);
+        captions.add(&note);
+        line.pack_start(&captions, true, true, 0);
+        tooltip.push('\n');
+        tooltip.push_str(detail);
+    }
+    if selected {
+        line.add(&label("✓", "nav-label"));
+    }
+    let option = button("popup-option", &line);
+    if let Some(accessible) = option.accessible() {
+        if selected {
+            accessible.set_name(&format!("{text}, selected"));
+        } else if !detail.is_empty() {
+            accessible.set_name(text);
+        }
+        if !detail.is_empty() {
+            accessible.set_description(detail);
+        }
+    }
+    option.set_tooltip_text(Some(&tooltip));
+    option
 }

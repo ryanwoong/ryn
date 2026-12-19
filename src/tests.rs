@@ -34,16 +34,25 @@ fn has_label(widget: &gtk::Widget, text: &str) -> bool {
             .is_some_and(|c| c.children().iter().any(|child| has_label(child, text)))
 }
 
-fn click_label(widget: &gtk::Widget, text: &str) -> bool {
+fn labeled_button(widget: &gtk::Widget, text: &str) -> Option<gtk::Button> {
     if let Some(button) = widget.downcast_ref::<gtk::Button>()
         && find_widget::<gtk::Label>(widget).is_some_and(|label| label.text() == text)
     {
-        button.emit_clicked();
-        return true;
+        return Some(button.clone());
     }
     widget
-        .downcast_ref::<gtk::Container>()
-        .is_some_and(|c| c.children().iter().any(|child| click_label(child, text)))
+        .downcast_ref::<gtk::Container>()?
+        .children()
+        .iter()
+        .find_map(|child| labeled_button(child, text))
+}
+
+fn click_label(widget: &gtk::Widget, text: &str) -> bool {
+    let Some(button) = labeled_button(widget, text) else {
+        return false;
+    };
+    button.emit_clicked();
+    true
 }
 
 fn fill(widget: &gtk::Widget, placeholder: &str, value: &str) -> bool {
@@ -957,6 +966,10 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
         Some(direct.page.upcast_ref())
     );
     let composer = direct.page.children().last().unwrap().clone();
+    let model = labeled_button(&composer, "worker").unwrap();
+    wait_for(|| {
+        model.tooltip_text().as_deref() == Some("Change model · worker\n32,768 context tokens")
+    });
     let entry = find_widget::<gtk::TextView>(&composer).unwrap();
     assert_eq!(
         app.ui.window.focused_widget().as_ref(),
@@ -1130,7 +1143,19 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     app.focus_chat(&worker);
     let composer = worker.page.children().last().unwrap().clone();
     choose(&composer, "Default effort", "Low", "Max");
-    choose(&composer, "worker", "selected", "Low");
+    assert!(click_label(&composer, "worker"));
+    let menu = gtk::grab_get_current().unwrap();
+    assert!(has_label(&menu, "32,768 context tokens"));
+    assert!(has_label(&menu, "65,536 context tokens"));
+    assert!(click_label(&menu, "selected"));
+    wait_for(|| !menu.is_mapped());
+    assert_eq!(
+        labeled_button(&composer, "selected")
+            .unwrap()
+            .tooltip_text()
+            .as_deref(),
+        Some("Change model · selected\n65,536 context tokens")
+    );
     choose(&composer, "Default effort", "Max", "Low");
     assert_eq!(parent.selected_agent().options.reasoning, "high");
     assert_eq!(parent.selected_agent().options.model, "main");

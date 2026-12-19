@@ -26,7 +26,8 @@ pub struct Selector {
     effort: gtk::Button,
     selected: RefCell<Selection>,
     catalog: RefCell<Option<Catalog>>,
-    generation: Cell<u64>,
+    loading: Cell<bool>,
+    pending: RefCell<Option<(Rc<Choices>, bool)>>,
 }
 
 fn caption(button: &gtk::Button, title: &str, detail: &str, glyph: Option<Icon>) {
@@ -79,7 +80,8 @@ impl Selector {
             effort,
             selected: RefCell::new(Selection::from_agent(agent)),
             catalog: Default::default(),
-            generation: Default::default(),
+            loading: Default::default(),
+            pending: Default::default(),
         });
         selector.update();
         selector
@@ -114,7 +116,15 @@ impl Selector {
         if name.is_empty() {
             name = "Default model";
         }
-        caption(&self.model, name, &format!("Change model · {name}"), None);
+        let mut details = format!("Change model · {name}");
+        if let Some(model) = model {
+            let limits = model.limits.summary();
+            if !limits.is_empty() {
+                details.push('\n');
+                details.push_str(&limits);
+            }
+        }
+        caption(&self.model, name, &details, None);
         let level = if selected.effort.is_empty() {
             catalog
                 .as_ref()
@@ -154,12 +164,13 @@ impl Selector {
                 }),
             );
         }
-        if chat.agent.custom.is_none()
-            && matches!(chat.agent.kind, Profile::Codex | Profile::Claude)
+        if chat.agent.kind == Profile::Native
+            || (chat.agent.custom.is_none()
+                && matches!(chat.agent.kind, Profile::Codex | Profile::Claude))
         {
             self.row
                 .connect_map(clone!(@weak app, @weak selector, @weak chat => move |_| {
-                    if selector.catalog.borrow().is_none() {
+                    if selector.catalog.borrow().is_none() && !selector.loading.get() {
                         let _ = selector.load(&app, &chat, None);
                     }
                 }));
@@ -198,8 +209,9 @@ impl Selector {
             .ok_or("Profile not found.")?;
         let target = Rc::downgrade(chat);
         let selector = self;
-        let render = clone!(@weak app, @weak selector, @strong popup => move |error: Option<String>| {
-            if let Some((menu,effort)) = &popup {
+        self.pending.replace(popup);
+        let render = clone!(@weak app, @weak selector => move |error: Option<String>| {
+            if let Some((menu,effort)) = selector.pending.take() {
                 let changed = clone!(@weak app, @weak selector, @strong target => move |selection: Selection| {
                     let Some(c) = target.upgrade() else { return };
                     if let Err(e) = c.save_selection(&app, &selection) {
@@ -209,31 +221,35 @@ impl Selector {
                     selector.selected.replace(selection);
                     selector.update();
                 });
-                selector.populate(menu, *effort, &name, &profile, error, changed);
+                selector.populate(&menu, effort, &name, &profile, error, changed);
             }
         });
         if self.catalog.borrow().is_some() {
             render(None);
             return Ok(());
         }
-        if let Some((menu, _)) = &popup {
+        if let Some((menu, _)) = self.pending.borrow().as_ref() {
             menu.add(Icon::Refresh, "Loading models…")
                 .set_sensitive(false);
         }
-        let generation = self.generation.get() + 1;
-        self.generation.set(generation);
+        if self.loading.replace(true) {
+            return Ok(());
+        }
         glib::MainContext::default().spawn_local(clone!(@weak selector => async move {
             let result = gtk::gio::spawn_blocking(move || {
                 models::discover(&agent, &folder, provider.as_ref(), main)
             }).await.unwrap_or_else(|_| Err("Model discovery stopped.".into()));
-            if selector.generation.get() != generation { return; }
+            selector.loading.set(false);
             match result {
                 Ok(catalog) => {
                     selector.catalog.replace(Some(catalog));
                     selector.update();
                     render(None);
                 }
-                Err(e) => render(Some(e)),
+                Err(e) => {
+                    selector.update();
+                    render(Some(e));
+                }
             }
         }));
         Ok(())
@@ -282,15 +298,16 @@ impl Selector {
             note.set_tooltip_text(Some(&error.replace('\0', "�")));
             note.set_sensitive(false);
         }
-        let option = |title: &str, choice: Selection| {
+        let option = |title: &str, choice: Selection, model: Option<&models::Model>| {
             let selected = if effort {
                 current.effort == choice.effort
             } else {
                 current.model == choice.model
             };
-            let item = menu.option(
+            let item = menu.detailed_option(
                 icon(if effort { Icon::Activity } else { Icon::Agents }, 14),
                 title,
+                &model.map(|m| m.limits.summary()).unwrap_or_default(),
                 selected,
             );
             if !selected {
@@ -318,6 +335,7 @@ impl Selector {
                     effort: String::new(),
                     ..current.clone()
                 },
+                None,
             );
             manual = levels.is_none();
             if manual {
@@ -332,6 +350,7 @@ impl Selector {
                         effort: level.clone(),
                         ..current.clone()
                     },
+                    None,
                 );
             }
         } else {
@@ -345,14 +364,20 @@ impl Selector {
             } else {
                 format!("Profile · {}", profile.model)
             };
-            option(&default, profile.clone());
+            option(
+                &default,
+                profile.clone(),
+                catalog
+                    .as_ref()
+                    .and_then(|list| list.lookup(&profile.model)),
+            );
             if current.model != profile.model
                 && !current.model.is_empty()
                 && !catalog
                     .as_ref()
                     .is_some_and(|list| list.models.iter().any(|m| m.id == current.model))
             {
-                option(&current.model, current.clone());
+                option(&current.model, current.clone(), None);
             }
             if let Some(list) = catalog.as_ref() {
                 for model in &list.models {
@@ -372,6 +397,7 @@ impl Selector {
                             model: model.id.clone(),
                             effort: String::new(),
                         },
+                        Some(model),
                     );
                 }
             }
