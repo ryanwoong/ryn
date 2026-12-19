@@ -13,7 +13,7 @@ cargo run --locked -- ~/repos/my-project
 
 On startup, **Home** lists only projects you have added. Select **Add project** to register an existing folder. A folder passed on the command line opens directly if registered, otherwise ryn asks before adding it. Starting ryn inside a repository never registers that folder automatically.
 
-Select a project in Home or the sidebar to open **New chat**. Use the × on a Home row to remove its saved path. Files, active sessions and agent history stay intact.
+Select a project in Home or the sidebar to return to its last active session. If none is open, ryn shows chat options. Click the **+** beside the project to open a new chat immediately with its default profile. The sidebar **+** appears on hover. Right-click a project to choose chat options first. Open chats and terminals appear under their folder in the sidebar. Use the × on a Home row to remove its saved path. Files, active sessions and agent history stay intact.
 
 Confirmations, approvals, alerts, editors and file pickers open inside the main window. In a picker, use **Ctrl + L** to enter a path, **Ctrl + F** to filter the current folder, **Ctrl + H** to show hidden items and **Alt + ↑** to go up a directory. Double-click a folder to open it. Select a folder once to choose it, or leave the selection empty to use the current folder. Press **Esc** to cancel.
 
@@ -91,7 +91,7 @@ Open **Settings → Agents → Agent profiles → Add profile** or create your f
 - Choose **Custom** under **Configuration** to change how Codex or Claude starts while keeping chat capture. For direct terminal chats, ryn adds `--no-daemon` to Codex and `--session-id <uuid>` to Claude.
 - Choose **Custom** under **Agent** for another program or wrapper. ryn launches it in a project terminal with the arguments you specify. These sessions have no chat capture. An optional config folder sets `XDG_CONFIG_HOME`.
 
-Select a project to open **New chat** options. The profile button opens the profile list. The adjacent arrow selects a one-off profile or opens project defaults. Pick the model and effort before clicking **Start chat**. Once a terminal chat starts, use the CLI’s own controls. **Open terminal** launches your local shell. Drag the main title bar to move the window. Dialogs open centered over a blurred background and have no drag handles. Escape or a click outside closes Settings and discards unsaved edits.
+Right-click a project to open **New chat** options. The profile button opens the profile list. The adjacent arrow selects a one-off profile or opens project defaults. Pick the model and effort before clicking **Start chat**. Once a terminal chat starts, use the CLI’s own controls. **Open terminal** launches your local shell. Drag the main title bar to move the window. Dialogs open centered over a blurred background and have no drag handles. Escape or a click outside closes Settings and discards unsaved edits.
 
 ### Custom configuration
 

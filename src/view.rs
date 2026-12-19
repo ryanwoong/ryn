@@ -71,9 +71,49 @@ pub fn tool(shape: Icon, hint: &str) -> Button {
     button
 }
 
+pub fn sidebar_row(class: &str, primary: &Button, secondary: &Button) -> Box {
+    let row = styled(Box::new(Horizontal, 0), class);
+    row.pack_start(primary, true, true, 0);
+    row.add(secondary);
+    for action in [primary, secondary] {
+        action.connect_state_flags_changed(glib::clone!(@weak row => move |_, _| {
+            let hovered = row.children().iter().any(|child| {
+                child.state_flags().contains(gtk::StateFlags::PRELIGHT)
+            });
+            if hovered {
+                row.style_context().add_class("hovered");
+            } else {
+                row.style_context().remove_class("hovered");
+            }
+        }));
+    }
+    row
+}
+
+pub fn session_row(
+    profile: &Agent,
+    title: &str,
+    status: &impl IsA<gtk::Widget>,
+) -> (Box, Button, Button) {
+    let content = Box::new(Horizontal, 7);
+    content.add(&agent(profile.kind, 15));
+    content.pack_start(&clipped(title, "session-name"), true, true, 0);
+    content.add(status);
+    let open = button("open", &content);
+    let close = button("session-close", &icon(Close, 13));
+    if let Some(accessible) = open.accessible() {
+        accessible.set_name(title);
+    }
+    if let Some(accessible) = close.accessible() {
+        accessible.set_name(&format!("Close {title}"));
+    }
+    let row = sidebar_row("session", &open, &close);
+    (row, open, close)
+}
+
 pub fn nav(shape: Icon, text: &str, shortcut: &str) -> Button {
-    let row = Box::new(Horizontal, 10);
-    row.add(&icon(shape, 18));
+    let row = Box::new(Horizontal, 8);
+    row.add(&icon(shape, 16));
     row.pack_start(&label(text, "nav-label"), true, true, 0);
     row.add(&label(shortcut, "shortcut"));
     button("nav", &row)
@@ -88,10 +128,7 @@ pub struct View {
     pub toggle: Button,
     pub folder_name: Label,
     pub page_title: Label,
-    pub new_chat: Button,
     pub shell: Button,
-    pub sessions: Box,
-    pub sessions_title: Label,
     pub project_crumb: Box,
     pub landing: Landing,
     pub go_home: Button,
@@ -192,7 +229,7 @@ impl View {
         window.set_size_request(820, 600);
         let bar = styled(Box::new(Horizontal, 0), "bar");
         let brand = styled(Box::new(Horizontal, 8), "brand");
-        brand.add(&icon(Mark, 26));
+        brand.add(&icon(Mark, 22));
         brand.add(&label("ryn", "wordmark"));
         let brand = transitions::slide(&brand);
         bar.add(&brand);
@@ -230,7 +267,6 @@ impl View {
         let body = Box::new(Horizontal, 0);
         let sidebar = styled(Box::new(Vertical, 0), "sidebar");
         sidebar.set_hexpand(false);
-        let new_chat = styled(nav(Plus, "New chat", "Ctrl ⇧ N"), "new");
         let shell = nav(Shell, "Open terminal", "Ctrl ⇧ T");
         let landing = Landing::new();
         let go_home = nav(Home, "Home", "Ctrl ⇧ H");
@@ -239,16 +275,9 @@ impl View {
         sidebar.add(&orchestrator);
         let history = nav(History, "Chat history", "Ctrl ⇧ Y");
         sidebar.add(&history);
-        sidebar.add(&new_chat);
-        let navigation = Box::new(Vertical, 0);
-        navigation.add(&landing.sidebar);
-        let sessions_title = label("Sessions", "caption");
-        navigation.add(&sessions_title);
-        let sessions = Box::new(Vertical, 4);
-        navigation.add(&sessions);
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-        scroll.add(&navigation);
+        scroll.add(&landing.sidebar);
         sidebar.pack_start(&scroll, true, true, 0);
         sidebar.add(&shell);
         let preferences = nav(Icon::Settings, "Settings", "Ctrl ,");
@@ -325,9 +354,7 @@ impl View {
             toggle,
             folder_name,
             page_title,
-            new_chat,
             shell,
-            sessions,
             landing,
             go_home,
             history,
@@ -335,7 +362,6 @@ impl View {
             main_setup,
             setup_profile,
             archive,
-            sessions_title,
             project_crumb,
             pages,
             composer,

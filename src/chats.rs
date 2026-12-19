@@ -27,11 +27,12 @@ pub struct Chat {
     pub agent: Agent,
     pub delegated: bool,
     pub row: gtk::Box,
+    pub last_focus: std::cell::Cell<i64>,
     pub page: gtk::Box,
     profile: gtk::Button,
     selector: Rc<Selector>,
     status: gtk::Label,
-    title: gtk::Label,
+    sidebar_status: gtk::Label,
     transcript: gtk::TextView,
     older: gtk::Button,
     first: std::cell::Cell<i64>,
@@ -68,12 +69,10 @@ impl Chat {
             .unwrap_or_else(|| MAIN.into())
     }
     fn show_status(&self, text: &str) {
-        self.status.set_text(&text.replace('\0', "�"));
-        self.status.set_tooltip_text(Some(text));
-        if let Some(folder) = &self.folder {
-            self.title
-                .set_text(&format!("{}  ·  {text}", crate::folder_name(folder)))
-        }
+        let text = text.replace('\0', "�");
+        self.status.set_text(&text);
+        self.status.set_tooltip_text(Some(&text));
+        self.sidebar_status.set_text(&text);
     }
     fn lock(&self, busy: bool) {
         self.active.set(busy);
@@ -223,9 +222,6 @@ impl App {
                 .or(self.agents.borrow().first()),
         );
     }
-    pub fn has_workers(&self) -> bool {
-        self.chats.borrow().values().any(|c| c.folder.is_some())
-    }
     pub fn open_main(self: &Rc<Self>) {
         let workspace = match Workspace::load(&self.config) {
             Ok(w) => w,
@@ -337,11 +333,12 @@ impl App {
     }
 
     pub fn focus_chat(&self, c: &Chat) {
+        c.last_focus.set(glib::monotonic_time());
         if c.id == MAIN {
             self.ui.window.set_urgency_hint(false);
         }
         self.folder.replace(c.folder.clone());
-        self.show(None);
+        self.update_navigation(None);
         highlight(&self.ui.go_home, false);
         highlight(&self.ui.orchestrator, c.folder.is_none());
         highlight(&c.row, true);
@@ -443,26 +440,22 @@ impl App {
         let picker = Picker::new();
         page.add(&picker.scroll);
         page.add(&composer);
-        let row = styled(gtk::Box::new(Horizontal, 0), "session");
-        let info = gtk::Box::new(Vertical, 3);
-        info.add(&clipped(&agent.name, "session-name"));
-        let title = clipped("", "detail");
-        info.add(&title);
-        let open = button("open", &info);
-        row.pack_start(&open, true, true, 0);
-        let close = crate::view::tool(crate::icons::Icon::Close, "Close chat");
-        row.add(&close);
+        let sidebar_status = label("", "session-status");
+        sidebar_status.set_max_width_chars(9);
+        sidebar_status.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let (row, open, close) = crate::view::session_row(&agent, &agent.name, &sidebar_status);
         let c = Rc::new(Chat {
             id: id.into(),
             folder,
             agent,
             delegated,
+            last_focus: Default::default(),
             row,
             page,
             profile,
             selector,
             status,
-            title,
+            sidebar_status,
             transcript,
             older: older.clone(),
             first: Default::default(),
@@ -518,10 +511,8 @@ impl App {
         );
         c.cancel
             .connect_clicked(clone!(@weak c=>move |_|c.cancel_turn()));
-        if id != MAIN {
-            self.ui.sessions.add(&c.row);
-            c.row.show_all();
-            self.ui.sessions_title.show();
+        if let Some(path) = &c.folder {
+            self.ui.landing.add_session(path, &c.row);
         }
         self.ui.pages.add(&c.page);
         c.page.show_all();
@@ -531,16 +522,15 @@ impl App {
     }
     pub fn dismiss_chat(&self, c: &Chat) {
         if self.ui.pages.visible_child().as_ref() == Some(c.page.upcast_ref()) {
-            self.show(None);
+            self.go_home();
         }
         self.chats.borrow_mut().remove(&c.id);
         self.ui.pages.remove(&c.page);
-        if c.folder.is_some() {
-            self.ui.sessions.remove(&c.row)
+        if let Some(path) = &c.folder {
+            self.ui
+                .landing
+                .remove_session(path, &c.row, &self.project_links.borrow());
         }
-        self.ui
-            .sessions_title
-            .set_visible(self.has_workers() || !self.sessions.borrow().is_empty());
     }
     pub fn restore(self: &Rc<Self>, id: &str) -> Result<Rc<Chat>> {
         let binding = History::open(&self.data)?

@@ -83,7 +83,6 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     assert!(app.ui.main_setup.is_child_visible());
     app.ui.go_home.emit_clicked();
     assert!(!app.ui.project_crumb.is_visible());
-    assert!(!app.ui.new_chat.is_visible());
     assert!(!app.ui.shell.is_visible());
     assert!(app.folder.borrow().is_none());
     app.key_press(
@@ -100,7 +99,7 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     app.ui.go_home.emit_clicked();
     assert!(app.ui.landing.page.is_child_visible());
     assert!(app.folder.borrow().is_none());
-    let link = app.project_links.borrow()[0].1.clone();
+    let link = app.project_links.borrow()[0].1.folder.clone();
     link.emit_clicked();
     assert!(app.ui.composer.is_child_visible());
     assert_eq!(app.theme.get(), Theme::Light);
@@ -232,7 +231,8 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     ] {
         let folder = project.path().join(name);
         fs::create_dir(&folder).unwrap();
-        app.add_project(&folder);
+        projects::add(&app.config, &folder).unwrap();
+        app.refresh_projects();
         let launch = Launch {
             argv: vec!["/bin/sh".into(), "-c".into(), script.into()],
             environment: [
@@ -260,12 +260,21 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     });
     app.ui.go_home.emit_clicked();
     assert!(app.ui.landing.page.is_child_visible());
+    for session in app.sessions.borrow().iter() {
+        assert_session_folder(&session.row, &folder_name(&session.folder));
+    }
     app.remove_project(&project.path().join("Codex"));
+    assert_session_folder(&app.sessions.borrow()[0].row, "Codex");
     assert_eq!(app.sessions.borrow().len(), 4);
     app.show(Some(1));
-    assert!(!app.ui.new_chat.is_visible());
+    assert!(!app.ui.shell.is_visible());
+    app.project_options(&initial);
+    assert_eq!(app.folder.borrow().as_ref(), Some(&initial));
+    assert!(app.ui.composer.is_child_visible());
+    assert!(app.ui.start_with.child().unwrap().is_visible());
     app.show(Some(4));
-    assert!(app.ui.new_chat.is_visible());
+    wait_for(|| !app.ui.composer.is_child_visible());
+    assert!(app.ui.shell.is_visible());
     let focus = app.ui.window.focused_widget();
     app.key_press(gdk::keys::constants::comma, gdk::ModifierType::CONTROL_MASK);
     assert!(settings.modal.is_open());
@@ -319,8 +328,9 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     for id in 1..=4 {
         app.close(id);
     }
-    assert!(app.ui.composer.is_child_visible());
-    assert!(!app.ui.sessions_title.is_visible());
+    assert!(app.ui.landing.page.is_child_visible());
+    assert!(app.sessions.borrow().is_empty());
+    assert!(!has_label(app.ui.landing.sidebar.upcast_ref(), "Codex"));
     let history = history::History::open(&app.data).unwrap();
     let chats = history.list().unwrap();
     assert_eq!(chats.len(), 2);
@@ -353,6 +363,7 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     assert_eq!(views.visible_child_name().as_deref(), Some("detail"));
     settings.close.emit_clicked();
     assert!(!settings.modal.is_open());
+    app.project_options(&initial);
     app.ui.profile.emit_clicked();
     assert_eq!(settings.tabs.current_page(), Some(1));
     app.edit_agent(Some(0));
@@ -376,9 +387,19 @@ fn four_interactive_terminals_keep_separate_working_directories() {
         "test passed"
     );
     settings.close.emit_clicked();
+    app.go_home();
     app.open_project(&initial);
-    app.ui.start.emit_clicked();
+    assert!(app.sessions.borrow().is_empty());
+    let plus = app.project_links.borrow()[0].1.home_new_chat.clone();
+    plus.emit_clicked();
     wait_for(|| app.sessions.borrow().first().is_some_and(|s| !s.live.get()));
+    app.go_home();
+    app.open_project(&initial);
+    assert_eq!(app.sessions.borrow().len(), 1);
+    assert_eq!(
+        app.ui.pages.visible_child().as_ref(),
+        Some(app.sessions.borrow()[0].page.upcast_ref())
+    );
     assert_eq!(
         fs::read_to_string(initial.join("launched")).unwrap(),
         "test passed"
@@ -670,6 +691,15 @@ fn settings_records(app: &Rc<App>) {
     );
 }
 
+fn assert_session_folder(row: &gtk::Box, folder: &str) {
+    let group = row.parent().unwrap();
+    let links = group.parent().unwrap().downcast::<gtk::Box>().unwrap();
+    let items = links.children();
+    let index = items.iter().position(|child| child == &group).unwrap();
+    assert!(has_label(&items[index - 1], folder));
+    assert!(!has_label(row.upcast_ref(), folder));
+}
+
 fn native_workspace(app: &Rc<App>, folder: &Path) {
     use crate::workspace::{MAIN, Policy, Project, Provider, Workspace};
     use serde_json::{Value, json};
@@ -712,6 +742,71 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     });
     Agent::save(&app.config, &[agent, other.clone()]).unwrap();
     app.refresh_profiles();
+    let link = app.project_links.borrow()[0].1.folder.clone();
+    link.emit_clicked();
+    assert!(app.chats.borrow().is_empty());
+    let plus = app.project_links.borrow()[0].1.new_chat.clone();
+    plus.emit_clicked();
+    let direct = app.chats.borrow().values().next().unwrap().clone();
+    assert_eq!(direct.folder.as_deref(), Some(folder));
+    assert_eq!(direct.selected_agent().options.model, "worker");
+    assert_eq!(
+        app.ui.pages.visible_child().as_ref(),
+        Some(direct.page.upcast_ref())
+    );
+    let composer = direct.page.children().last().unwrap().clone();
+    let entry = find_widget::<gtk::TextView>(&composer).unwrap();
+    assert_eq!(
+        app.ui.window.focused_widget().as_ref(),
+        Some(entry.upcast_ref())
+    );
+    entry.buffer().unwrap().set_text("Unsent project draft");
+    app.key_press(
+        gdk::keys::constants::N,
+        gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK,
+    );
+    let next = app
+        .chats
+        .borrow()
+        .values()
+        .find(|c| c.id != direct.id)
+        .unwrap()
+        .clone();
+    assert_eq!(
+        app.ui.pages.visible_child().as_ref(),
+        Some(next.page.upcast_ref())
+    );
+    assert_eq!(next.folder, direct.folder);
+    app.focus_chat(&direct);
+    app.go_home();
+    link.emit_clicked();
+    link.emit_clicked();
+    assert_eq!(app.chats.borrow().len(), 2);
+    assert_eq!(
+        app.ui.pages.visible_child().as_ref(),
+        Some(direct.page.upcast_ref())
+    );
+    assert_session_folder(&direct.row, &folder_name(folder));
+    assert_eq!(direct.row.parent(), next.row.parent());
+    let buffer = entry.buffer().unwrap();
+    assert_eq!(
+        buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), false)
+            .unwrap(),
+        "Unsent project draft"
+    );
+    assert!(
+        history::History::open(&app.data)
+            .unwrap()
+            .binding(&direct.id)
+            .unwrap()
+            .is_none()
+    );
+    let group = next.row.parent().unwrap();
+    app.dismiss_chat(&next);
+    assert!(group.is_visible());
+    app.dismiss_chat(&direct);
+    assert!(!group.is_visible());
     app.open_settings(false);
     assert_eq!(app.ui.settings.tabs.current_page(), Some(0));
     let page = &app.ui.settings.workspace.page;

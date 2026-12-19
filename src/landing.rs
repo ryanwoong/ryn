@@ -1,12 +1,26 @@
 use crate::{
     icons::{Icon, icon},
-    view::{button, clipped, label, styled, tool},
+    view::{button, clipped, label, sidebar_row, styled, tool},
 };
 use gtk::{
     Align, Box, Button,
     Orientation::{Horizontal, Vertical},
     prelude::*,
 };
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+pub struct ProjectLink {
+    pub row: Box,
+    pub folder: Button,
+    pub new_chat: Button,
+    pub home_folder: Button,
+    pub home_new_chat: Button,
+    pub remove: Button,
+}
 
 pub struct Landing {
     pub page: Box,
@@ -15,6 +29,7 @@ pub struct Landing {
     pub sidebar: Box,
     pub quick_add: Button,
     links: Box,
+    sessions: RefCell<BTreeMap<PathBuf, Box>>,
     intro: Box,
     collection: Box,
     placeholder: gtk::Label,
@@ -40,7 +55,10 @@ impl Landing {
 
         let collection = Box::new(Vertical, 0);
         collection.add(&label("Your projects", "heading"));
-        collection.add(&label("Choose a project to start a new chat.", "subtitle"));
+        collection.add(&label(
+            "Choose a project or use + to start a new chat.",
+            "subtitle",
+        ));
         let list = styled(Box::new(Vertical, 8), "project-list");
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
@@ -73,6 +91,7 @@ impl Landing {
             sidebar,
             quick_add,
             links,
+            sessions: Default::default(),
             intro,
             collection,
             placeholder,
@@ -83,23 +102,84 @@ impl Landing {
         for child in self.list.children() {
             self.list.remove(&child);
         }
-        for child in self.links.children() {
-            self.links.remove(&child);
-        }
         self.intro.set_visible(empty);
-        self.placeholder.set_visible(empty);
         self.collection.set_visible(!empty);
         self.add
             .set_halign(if empty { Align::Center } else { Align::Start });
     }
 
-    pub fn append(&self, name: &str, path: &str) -> (Button, Button, Button) {
-        let shortcut = Box::new(Horizontal, 10);
-        shortcut.add(&icon(Icon::Folder, 18));
+    pub fn arrange(&self, projects: &[(PathBuf, ProjectLink)]) {
+        for child in self.links.children() {
+            self.links.remove(&child);
+        }
+        let mut groups = self.sessions.borrow_mut();
+        groups.retain(|_, group| !group.children().is_empty());
+        for (path, link) in projects {
+            self.links.add(&link.row);
+            let group = groups
+                .entry(path.clone())
+                .or_insert_with(|| Box::new(Vertical, 2));
+            self.links.add(group);
+            group.set_visible(!group.children().is_empty());
+        }
+        for (path, group) in groups.iter().filter(|(_, group)| group.parent().is_none()) {
+            self.detached_project(path, group);
+        }
+        self.placeholder.set_visible(groups.is_empty());
+    }
+
+    fn detached_project(&self, path: &Path, group: &Box) {
+        let header = styled(Box::new(Horizontal, 8), "project-link");
+        header.set_margin_start(9);
+        header.add(&icon(Icon::Folder, 16));
+        header.add(&clipped(&crate::folder_name(path), "muted"));
+        if let Some(accessible) = header.accessible() {
+            accessible.set_name(&format!(
+                "{} · Removed from projects",
+                crate::display_path(path)
+            ));
+        }
+        self.links.add(&header);
+        header.show_all();
+        self.links.add(group);
+    }
+
+    pub fn add_session(&self, path: &Path, row: &Box) {
+        let mut groups = self.sessions.borrow_mut();
+        let group = groups.entry(path.into()).or_insert_with(|| {
+            let group = Box::new(Vertical, 2);
+            self.detached_project(path, &group);
+            self.placeholder.hide();
+            group
+        });
+        group.add(row);
+        group.show();
+        row.show_all();
+    }
+
+    pub fn remove_session(&self, path: &Path, row: &Box, projects: &[(PathBuf, ProjectLink)]) {
+        let Some(group) = self.sessions.borrow().get(path).cloned() else {
+            return;
+        };
+        group.remove(row);
+        if group.children().is_empty() {
+            group.hide();
+            if !projects.iter().any(|(p, _)| p == path) {
+                self.arrange(projects);
+            }
+        }
+    }
+
+    pub fn append(&self, name: &str, path: &str) -> ProjectLink {
+        let shortcut = Box::new(Horizontal, 8);
+        shortcut.add(&icon(Icon::Folder, 16));
         shortcut.add(&clipped(name, "project-title"));
-        let side = button("project-link", &shortcut);
-        side.set_tooltip_text(Some(path));
-        self.links.add(&side);
+        let folder = button("project-folder", &shortcut);
+        let new_chat = button("project-new", &icon(Icon::Plus, 16));
+        let side = sidebar_row("project-link", &folder, &new_chat);
+        if let Some(accessible) = folder.accessible() {
+            accessible.set_name(name);
+        }
         side.show_all();
 
         let row = styled(Box::new(Horizontal, 0), "project-row");
@@ -111,12 +191,27 @@ impl Landing {
         text.add(&clipped(path, "muted"));
         content.add(&text);
         let open = button("project-open", &content);
-        open.set_tooltip_text(Some(path));
+        open.set_tooltip_text(Some(&format!("{path}\nRight-click for chat options")));
+        let hint = format!("New chat in {name}");
+        let home_new_chat = tool(Icon::Plus, &hint);
+        for create in [&new_chat, &home_new_chat] {
+            if let Some(accessible) = create.accessible() {
+                accessible.set_name(&hint);
+            }
+        }
         row.pack_start(&open, true, true, 0);
+        row.add(&home_new_chat);
         let remove = tool(Icon::Close, "Remove from ryn");
         row.add(&remove);
         self.list.add(&row);
         row.show_all();
-        (side, open, remove)
+        ProjectLink {
+            row: side,
+            folder,
+            new_chat,
+            home_folder: open,
+            home_new_chat,
+            remove,
+        }
     }
 }
