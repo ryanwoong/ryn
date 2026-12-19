@@ -41,7 +41,7 @@ fn columns(items: &[&dyn AsRef<gtk::Widget>]) -> Box {
     row
 }
 
-fn path_field(dialog: &gtk::Dialog, title: &'static str, input: &Entry, folder: bool) -> Box {
+fn path_field(dialog: &gtk::Window, title: &'static str, input: &Entry, folder: bool) -> Box {
     let row = Box::new(Horizontal, 8);
     row.pack_start(input, true, true, 0);
     let browse = action("Browse…");
@@ -360,7 +360,7 @@ impl App {
             remove.connect_clicked(clone!(@weak dialog,@weak app,@weak error => move |_| {
                 let mut profiles = app.agents.borrow().clone();
                 let agent = profiles.remove(i);
-                if App::confirm_for(&dialog, &format!("Remove {} and its saved ryn secrets? CLI logins, chats and running sessions will stay intact.",agent.name),"Remove") {
+                if crate::dialogs::confirm(&dialog, &format!("Remove {} and its saved ryn secrets? CLI logins, chats and running sessions will stay intact.",agent.name),"Remove") {
                     app.save_profiles(profiles,vec![],&error);
                 }
             }));

@@ -6,6 +6,7 @@ use std::f64::consts::PI;
 #[derive(Clone, Copy)]
 pub enum Icon {
     Mark,
+    Alert,
     Moon,
     Settings,
     Chevron,
@@ -65,6 +66,11 @@ fn paint(shape: Icon, c: &Context, size: i32) {
         c.line_to(u, v);
     };
     match shape {
+        Alert => {
+            c.arc(12., 12., 9., 0., 2. * PI);
+            line(12., 7., 12., 13.);
+            line(12., 16.5, 12., 16.5);
+        }
         Settings => {
             c.translate(12., 12.);
             c.arc(0., 0., 3.3, 0., 2. * PI);

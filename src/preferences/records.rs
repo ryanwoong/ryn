@@ -3,24 +3,12 @@ use crate::{
     view::clipped,
     workspace::{Provider, uuid},
 };
-use gtk::{Dialog, ResponseType};
+use gtk::Window;
 
-use crate::settings::Editor;
+use crate::settings::{Editor, Saved};
 
-fn record_error(dialog: &Dialog, message: &str) {
-    let warning = gtk::MessageDialog::new(
-        Some(dialog),
-        gtk::DialogFlags::MODAL,
-        gtk::MessageType::Error,
-        gtk::ButtonsType::Close,
-        message,
-    );
-    warning.connect_response(|warning, response| {
-        if response != ResponseType::DeleteEvent {
-            warning.close();
-        }
-    });
-    warning.show();
+fn record_error(dialog: &Window, message: &str) {
+    crate::dialogs::error(dialog, message)
 }
 
 fn empty(form: &Box, shape: Icon, title: &str, detail: &str) {
@@ -228,12 +216,8 @@ impl App {
         let app = self;
         let query = query.to_owned();
         editor
-            .dialog
-            .connect_response(clone!(@weak app => move |_, response| {
-                if response == ResponseType::Accept {
-                    app.settings_page(page, &query);
-                }
-            }));
+            .saved
+            .connect(clone!(@weak app => move ||app.settings_page(page,&query)));
         let result = match page {
             Memory => self.note_editor(&editor, target),
             Providers => Workspace::load(&self.config).map(|w| {
@@ -257,7 +241,7 @@ impl App {
         }
     }
 
-    pub(super) fn add_profile_provider(self: &Rc<Self>, parent: &Dialog, choices: &ComboBoxText) {
+    pub(super) fn add_profile_provider(self: &Rc<Self>, parent: &Window, choices: &ComboBoxText) {
         let w = match Workspace::load(&self.config) {
             Ok(w) => w,
             Err(e) => return record_error(parent, &e),
@@ -265,27 +249,24 @@ impl App {
         let editor = Editor::new(parent, Icon::Database, "Add provider", "Save provider");
         let id = self.provider_editor(&editor, w, "");
         let app = self;
-        editor.dialog.connect_response(
-            clone!(@weak app, @weak choices, @weak parent => move |_, response| {
-                if response == ResponseType::Accept {
-                    match Workspace::load(&app.config) {
-                        Ok(w) => {
-                            if let Some(provider) = w.providers.get(&id) {
-                                choices.append(Some(&id), &provider.name);
-                                choices.set_active_id(Some(&id));
-                            }
-                        }
-                        Err(e) => record_error(&parent, &e),
-                    }
+        editor
+            .saved
+            .connect(clone!(@weak app,@weak choices,@weak parent=>move ||{
+                match Workspace::load(&app.config){
+                    Ok(w)=>if let Some(provider)=w.providers.get(&id){
+                        choices.append(Some(&id),&provider.name);
+                        choices.set_active_id(Some(&id));
+                    },
+                    Err(e)=>record_error(&parent,&e)
                 }
-            }),
-        );
+            }));
         editor.dialog.show_all();
     }
 
     fn provider_editor(self: &Rc<Self>, editor: &Editor, w: Workspace, target: &str) -> String {
         let form = &editor.form;
         let dialog = &editor.dialog;
+        let saved = &editor.saved;
         let p = w.providers.get(target).cloned().unwrap_or_default();
         let name = entry(form, "Provider name", &p.name, "Strata");
         let url = entry(form, "OpenAI base URL", &p.url, "http://127.0.0.1:8080/v1");
@@ -305,7 +286,7 @@ impl App {
             target.into()
         };
         let app = self;
-        editor.save.connect_clicked(clone!(@weak dialog, @weak app, @strong id, @strong p => move |_| {
+        editor.save.connect_clicked(clone!(@strong saved,@weak dialog, @weak app, @strong id, @strong p => move |_| {
             let mut w = match Workspace::load(&app.config) {
                 Ok(w) => w,
                 Err(e) => return record_error(&dialog, &e),
@@ -336,7 +317,7 @@ impl App {
                 return record_error(&dialog, "Use a unique provider name.");
             }
             w.providers.insert(id.clone(), provider);
-            app.update_wallet(&dialog, w, p.secret.clone(), secret, value);
+            app.update_wallet(&dialog, saved.clone(),w, p.secret.clone(), secret, value);
         }));
         if !target.is_empty() {
             let discover = action(form, "Test connection and list models");
@@ -365,7 +346,7 @@ impl App {
                 });
             }));
             editor.remove("Remove provider").connect_clicked(
-                clone!(@weak dialog, @weak app, @strong id => move |_| {
+                clone!(@strong saved,@weak dialog, @weak app, @strong id => move |_| {
                     if app
                         .agents
                         .borrow()
@@ -374,14 +355,14 @@ impl App {
                     {
                         return record_error(&dialog, "Change profiles using this provider first.");
                     }
-                    if App::confirm_for(&dialog, "Remove provider and its saved key?", "Remove") {
+                    if crate::dialogs::confirm(&dialog, "Remove provider and its saved key?", "Remove") {
                         let mut w = match Workspace::load(&app.config) {
                             Ok(w) => w,
                             Err(e) => return record_error(&dialog, &e),
                         };
                         w.providers.remove(&id);
                         app.update_wallet(
-                            &dialog,
+                            &dialog,saved.clone(),
                             w,
                             p.secret.clone(),
                             String::new(),
@@ -395,7 +376,8 @@ impl App {
     }
     fn update_wallet(
         self: &Rc<Self>,
-        dialog: &Dialog,
+        dialog: &Window,
+        saved: Saved,
         w: Workspace,
         old: String,
         new: String,
@@ -411,7 +393,7 @@ impl App {
             .await;
             Editor::set_busy(&dialog, false);
             match result {
-                Ok(Ok(_)) => dialog.response(ResponseType::Accept),
+                Ok(Ok(_)) => saved.finish(&dialog),
                 Ok(Err(e)) => record_error(&dialog, &e),
                 _ => record_error(&dialog, "Could not save provider."),
             }
@@ -419,22 +401,19 @@ impl App {
     }
     pub(super) fn add_profile_server(
         self: &Rc<Self>,
-        parent: &Dialog,
+        parent: &Window,
         added: impl Fn(&str) + 'static,
     ) {
         let editor = Editor::new(parent, Icon::Shell, "Add server", "Save server");
         let name = self.server_editor(&editor, "", "");
-        editor.dialog.connect_response(move |_, response| {
-            if response == ResponseType::Accept {
-                added(name.text().trim());
-            }
-        });
+        editor.saved.connect(move || added(name.text().trim()));
         editor.dialog.show_all();
     }
 
     fn server_editor(self: &Rc<Self>, editor: &Editor, target: &str, command: &str) -> Entry {
         let form = &editor.form;
         let dialog = &editor.dialog;
+        let saved = &editor.saved;
         let name = entry(
             form,
             "Server name",
@@ -448,9 +427,8 @@ impl App {
             "Only add trusted programs. Servers start with your account privileges in selected native profiles. Choose them in Agent profiles → Generation and external tools. Keep secrets out of arguments. Managed CLI sessions use their own harness settings and Ryn’s built-in bridge.",
         );
         let app = self;
-        editor
-            .save
-            .connect_clicked(clone!(@weak dialog, @weak app, @weak name => move |_| {
+        editor.save.connect_clicked(
+            clone!(@strong saved,@weak dialog, @weak app, @weak name => move |_| {
                 let id = name.text().trim().to_string();
                 let save = || {
                     let mut w = Workspace::load(&app.config)?;
@@ -461,13 +439,14 @@ impl App {
                     app.save_work(&w)
                 };
                 match save() {
-                    Ok(()) => dialog.response(ResponseType::Accept),
+                    Ok(()) => saved.finish(&dialog),
                     Err(e) => record_error(&dialog, &e),
                 }
-            }));
+            }),
+        );
         if !target.is_empty() {
             let target = target.to_string();
-            editor.remove("Remove server").connect_clicked(clone!(@weak dialog, @weak app => move |_| {
+            editor.remove("Remove server").connect_clicked(clone!(@strong saved,@weak dialog, @weak app => move |_| {
                 if app
                     .agents
                     .borrow()
@@ -476,14 +455,14 @@ impl App {
                 {
                     return record_error(&dialog, "Deselect the server in Agent profiles first.");
                 }
-                if App::confirm_for(&dialog, "Remove this MCP server?", "Remove") {
+                if crate::dialogs::confirm(&dialog, "Remove this MCP server?", "Remove") {
                     let mut w = match Workspace::load(&app.config) {
                         Ok(w) => w,
                         Err(e) => return record_error(&dialog, &e),
                     };
                     w.servers.remove(&target);
                     match app.save_work(&w) {
-                        Ok(()) => dialog.response(ResponseType::Accept),
+                        Ok(()) => saved.finish(&dialog),
                         Err(e) => record_error(&dialog, &e),
                     }
                 }
@@ -494,6 +473,7 @@ impl App {
     fn note_editor(self: &Rc<Self>, editor: &Editor, target: &str) -> Result<()> {
         let form = &editor.form;
         let dialog = &editor.dialog;
+        let saved = &editor.saved;
         let db = History::open(&self.data)?;
         let app = self;
         let selected = if target.is_empty() {
@@ -533,7 +513,7 @@ impl App {
         let pinned = toggle(&options, "Pin in context", selected[2] == "1");
         let enabled = toggle(&options, "Enabled", selected[3] == "1");
         let id = target.to_string();
-        editor.save.connect_clicked(clone!(@weak dialog, @weak app, @strong id => move |_| {
+        editor.save.connect_clicked(clone!(@strong saved,@weak dialog, @weak app, @strong id => move |_| {
             let save = || {
                 let db = History::open(&app.data)?;
                 let value = content(&body);
@@ -545,18 +525,18 @@ impl App {
                 Ok(())
             };
             match save() {
-                Ok(()) => dialog.response(ResponseType::Accept),
+                Ok(()) => saved.finish(&dialog),
                 Err(e) => record_error(&dialog, &e),
             }
         }));
         if !id.is_empty() {
             editor.remove("Delete memory").connect_clicked(
-                clone!(@weak dialog, @weak app => move |_| {
-                    if App::confirm_for(&dialog, "Delete this memory?", "Delete") {
+                clone!(@strong saved,@weak dialog, @weak app => move |_| {
+                    if crate::dialogs::confirm(&dialog, "Delete this memory?", "Delete") {
                         match History::open(&app.data)
                             .and_then(|h| h.0.query("DELETE FROM notes WHERE id=?", &[&id]))
                         {
-                            Ok(_) => dialog.response(ResponseType::Accept),
+                            Ok(_) => saved.finish(&dialog),
                             Err(e) => record_error(&dialog, &e),
                         }
                     }

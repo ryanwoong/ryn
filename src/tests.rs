@@ -67,6 +67,7 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     let project = tempfile::tempdir().unwrap();
     let config = project.path().join("config");
     let app = App::new(config.clone(), project.path().join("data"));
+    custom_panels(&app);
     assert!(app.ui.landing.page.is_child_visible());
     assert!(app.ui.orchestrator.is_visible());
     app.ui.orchestrator.emit_clicked();
@@ -116,6 +117,16 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     assert!(click_label(editor.upcast_ref(), "Add provider"));
     let provider = record_editor("Add provider");
     assert_eq!(provider.transient_for().as_ref(), Some(editor.upcast_ref()));
+    glib::idle_add_local_once(|| {
+        let error = record_editor("Something went wrong");
+        assert_eq!(
+            error.transient_for().unwrap().title().as_deref(),
+            Some("Add provider")
+        );
+        assert!(click_label(error.upcast_ref(), "Close"));
+    });
+    assert!(click_label(provider.upcast_ref(), "Save provider"));
+    assert!(provider.is_visible());
     assert!(fill(provider.upcast_ref(), "Strata", "Draft server"));
     assert!(fill(
         provider.upcast_ref(),
@@ -379,14 +390,36 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     native_workspace(&app, &initial);
 }
 
-fn record_editor(title: &str) -> gtk::Dialog {
-    gtk::Window::list_toplevels()
+fn custom_panels(app: &Rc<App>) {
+    glib::idle_add_local_once(|| {
+        let prompt = record_editor("End session");
+        assert!(click_label(prompt.upcast_ref(), "Cancel"));
+    });
+    assert!(!app.confirm("End this running session?", "End session"));
+    glib::idle_add_local_once(|| {
+        let prompt = record_editor("Review agent request");
+        assert!(has_label(&prompt.focused_widget().unwrap(), "Deny"));
+        prompt.close();
+    });
+    assert!(!dialogs::approval(
+        &app.ui.window,
+        "Test profile",
+        "Test request"
+    ));
+}
+
+fn record_editor(title: &str) -> gtk::Window {
+    let window = gtk::Window::list_toplevels()
         .into_iter()
-        .filter_map(|window| window.downcast::<gtk::Dialog>().ok())
+        .filter_map(|window| window.downcast::<gtk::Window>().ok())
         .find(|dialog| {
             dialog.title().as_deref() == Some(title) && dialog.is_visible() && dialog.is_modal()
         })
-        .unwrap_or_else(|| panic!("Missing modal {title}"))
+        .unwrap_or_else(|| panic!("Missing modal {title}"));
+    assert!(window.style_context().has_class("ryn"));
+    assert!(window.titlebar().is_some());
+    assert!(window.transient_for().is_some());
+    window
 }
 
 fn settings_records(app: &Rc<App>) {
@@ -506,12 +539,9 @@ fn settings_records(app: &Rc<App>) {
     assert!(click_label(page, "Updated editor test"));
     let edit = record_editor("Edit memory");
     glib::idle_add_local_once(|| {
-        let confirm = gtk::Window::list_toplevels()
-            .into_iter()
-            .filter_map(|window| window.downcast::<gtk::MessageDialog>().ok())
-            .find(|dialog| dialog.is_visible())
-            .unwrap();
-        confirm.response(gtk::ResponseType::Accept);
+        let confirm = record_editor("Delete");
+        assert!(has_label(&confirm.focused_widget().unwrap(), "Cancel"));
+        assert!(click_label(confirm.upcast_ref(), "Delete"));
     });
     assert!(click_label(edit.upcast_ref(), "Delete memory"));
     wait_for(|| !edit.is_visible());
@@ -717,10 +747,10 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     let mut approvals = 0;
     glib::timeout_add_local(Duration::from_millis(20), move || {
         for window in gtk::Window::list_toplevels() {
-            if let Ok(dialog) = window.downcast::<gtk::Dialog>()
+            if let Ok(dialog) = window.downcast::<gtk::Window>()
                 && dialog.title().as_deref() == Some("Review agent request")
             {
-                dialog.response(gtk::ResponseType::Accept);
+                assert!(click_label(dialog.upcast_ref(), "Allow once"));
                 approvals += 1;
                 if approvals == 3 {
                     return glib::ControlFlow::Break;

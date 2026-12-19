@@ -37,23 +37,13 @@ fn show_skill(app: &Rc<App>, list: &Box, item: Skill, w: &Workspace) {
     }));
     let inspect = action(&line, "Inspect");
     inspect.connect_clicked(clone!(@weak app=>move |_|{
-        let dialog=gtk::Dialog::with_buttons(Some(&format!("/{}",item.name)),Some(&app.ui.window),gtk::DialogFlags::MODAL,&[("Close",gtk::ResponseType::Close)]);
-        dialog.set_default_size(610,420);
-        let area=dialog.content_area();
-        area.set_border_width(16);
-        area.set_spacing(10);
-        note(&area,&item.source);
-        if let Some(reason)=item.issue(){note(&area,reason);}
+        let mut source=item.source.clone();
+        if let Some(reason)=item.issue(){source.push_str(&format!("\n{reason}"));}
         let body=match &item.kind{
             Kind::Portable{body,..}=>body.as_ref(),
             _=>&item.description,
         };
-        let view=editor(&area,body);
-        view.set_editable(false);
-        view.set_vexpand(true);
-        dialog.show_all();
-        dialog.run();
-        dialog.close();
+        crate::dialogs::inspect(&app.ui.window,&format!("/{}",item.name),&source,body);
     }));
 }
 

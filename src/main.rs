@@ -3,6 +3,7 @@ mod archive;
 mod capture;
 mod chats;
 mod credentials;
+mod dialogs;
 mod explorer;
 mod history;
 mod icons;
@@ -248,35 +249,11 @@ impl App {
     }
 
     fn confirm(&self, message: &str, action: &str) -> bool {
-        Self::confirm_for(&self.ui.window, message, action)
-    }
-
-    fn confirm_for(parent: &impl IsA<gtk::Window>, message: &str, action: &str) -> bool {
-        let dialog = gtk::MessageDialog::new(
-            Some(parent),
-            gtk::DialogFlags::MODAL,
-            gtk::MessageType::Question,
-            gtk::ButtonsType::None,
-            message,
-        );
-        dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-        dialog.add_button(action, gtk::ResponseType::Accept);
-        dialog.set_default_response(gtk::ResponseType::Cancel);
-        let accepted = dialog.run() == gtk::ResponseType::Accept;
-        dialog.close();
-        accepted
+        dialogs::confirm(&self.ui.window, message, action)
     }
 
     fn error(&self, message: &str) {
-        let dialog = gtk::MessageDialog::new(
-            Some(&self.ui.window),
-            gtk::DialogFlags::MODAL,
-            gtk::MessageType::Error,
-            gtk::ButtonsType::Close,
-            message,
-        );
-        dialog.run();
-        dialog.close();
+        dialogs::error(&self.ui.window, message)
     }
 
     fn choose(self: &Rc<Self>) {
@@ -702,10 +679,7 @@ fn main() {
         match folder.canonicalize() {
             Ok(path) if app.registered(&path) => app.open_project(&path),
             Ok(path) if path.is_dir() => {
-                if app.confirm(
-                    &format!("Add {} to your projects?", path.display()),
-                    "Add project",
-                ) {
+                if dialogs::add_project(&app.ui.window, &path) {
                     app.add_project(&path);
                 }
             }

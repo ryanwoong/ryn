@@ -148,7 +148,6 @@ use crate::{
     history::History,
     workspace::{MAIN, Result, uuid},
 };
-use gtk::prelude::*;
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
@@ -273,34 +272,11 @@ fn file_tool(root: &Path, path: &str, content: Option<&str>) -> std::io::Result<
 }
 impl App {
     pub fn authorize(&self, c: &Chat, text: &str) -> bool {
-        let dialog = gtk::Dialog::with_buttons(
-            Some("Review agent request"),
-            Some(&self.ui.window),
-            gtk::DialogFlags::MODAL,
-            &[
-                ("Deny", gtk::ResponseType::Cancel),
-                ("Allow once", gtk::ResponseType::Accept),
-            ],
-        );
-        dialog.set_default_size(600, 420);
-        dialog.set_default_response(gtk::ResponseType::Cancel);
-        let area = dialog.content_area();
-        area.add(&gtk::Label::new(Some(&format!(
-            "{}  ·  {}",
-            c.agent.name,
-            c.scope()
-        ))));
-        let view = gtk::TextView::new();
-        view.set_editable(false);
-        view.set_wrap_mode(gtk::WrapMode::WordChar);
-        view.buffer().unwrap().set_text(&text.replace('\0', "�"));
-        let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-        scroll.add(&view);
-        area.pack_start(&scroll, true, true, 0);
-        dialog.show_all();
-        let ok = dialog.run() == gtk::ResponseType::Accept;
-        dialog.close();
-        ok
+        crate::dialogs::approval(
+            &self.ui.window,
+            &format!("{}  ·  {}", c.agent.name, c.scope()),
+            text,
+        )
     }
     fn project_visible(&self, w: &Workspace, p: &Path) -> bool {
         self.registered(p) && !w.project(p).private

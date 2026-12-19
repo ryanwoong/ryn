@@ -238,7 +238,7 @@ pub struct ProfileFields {
     servers: Rc<std::cell::RefCell<BTreeMap<String, CheckButton>>>,
 }
 impl ProfileFields {
-    pub fn new(app: &Rc<App>, dialog: &gtk::Dialog, a: &Agent) -> Self {
+    pub fn new(app: &Rc<App>, dialog: &gtk::Window, a: &Agent) -> Self {
         let o = &a.options;
         let w = Workspace::load(&app.config).unwrap_or_default();
         let page = Box::new(Vertical, 12);

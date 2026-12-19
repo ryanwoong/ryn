@@ -633,20 +633,20 @@ window.ryn decoration {
   font-weight: 600;
 }
 
-.ryn .settings scrollbar,
-.ryn .settings scrollbar trough {
+.ryn scrollbar,
+.ryn scrollbar trough {
   background: transparent;
   border: none;
   min-width: 7px;
 }
-.ryn .settings scrollbar slider {
+.ryn scrollbar slider {
   min-width: 5px;
   min-height: 24px;
   background: alpha(@ryn_muted, 0.32);
   border: none;
   border-radius: 6px;
 }
-.ryn .settings scrollbar slider:hover {
+.ryn scrollbar slider:hover {
   background: alpha(@ryn_muted, 0.65);
 }
 
@@ -972,4 +972,51 @@ window.ryn decoration {
 .ryn.record-dialog textview text {
   color: @ryn_text;
   background: @ryn_card;
+}
+
+.ryn.record-dialog .dialog-message {
+  color: @ryn_text;
+  padding: 22px 24px 26px;
+  font-size: 15px;
+}
+.ryn.record-dialog .actions .destructive {
+  background: @ryn_danger;
+  color: @ryn_canvas;
+  font-weight: 600;
+}
+.ryn.record-dialog .actions .destructive:hover {
+  background: shade(@ryn_danger, 0.9);
+}
+.ryn.record-dialog button:disabled {
+  opacity: 0.48;
+}
+.ryn selection,
+.ryn entry selection,
+.ryn textview text selection {
+  background: @ryn_primary;
+  color: @ryn_primary_text;
+}
+menu {
+  background: @ryn_card;
+  color: @ryn_text;
+  padding: 6px;
+  border: 1px solid @ryn_card_border;
+  border-radius: 10px;
+}
+menu menuitem {
+  background: transparent;
+  color: @ryn_text;
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+menu menuitem:hover {
+  background: @ryn_selection;
+  color: @ryn_link;
+}
+menu menuitem:disabled {
+  color: @ryn_muted;
+}
+menu separator {
+  background: @ryn_divider;
+  margin: 4px;
 }
