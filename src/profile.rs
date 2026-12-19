@@ -21,6 +21,10 @@ pub enum Profile {
 }
 
 impl Profile {
+    pub fn supports_chat(self) -> bool {
+        matches!(self, Self::Codex | Self::Claude | Self::Native)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Codex => "Codex",

@@ -67,6 +67,7 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     let project = tempfile::tempdir().unwrap();
     let config = project.path().join("config");
     let app = App::new(config.clone(), project.path().join("data"));
+    custom_panels(&app);
     assert!(app.ui.landing.page.is_child_visible());
     assert!(app.ui.orchestrator.is_visible());
     app.ui.orchestrator.emit_clicked();
@@ -116,6 +117,16 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     assert!(click_label(editor.upcast_ref(), "Add provider"));
     let provider = record_editor("Add provider");
     assert_eq!(provider.transient_for().as_ref(), Some(editor.upcast_ref()));
+    glib::idle_add_local_once(|| {
+        let error = record_editor("Something went wrong");
+        assert_eq!(
+            error.transient_for().unwrap().title().as_deref(),
+            Some("Add provider")
+        );
+        assert!(click_label(error.upcast_ref(), "Close"));
+    });
+    assert!(click_label(provider.upcast_ref(), "Save provider"));
+    assert!(provider.is_visible());
     assert!(fill(provider.upcast_ref(), "Strata", "Draft server"));
     assert!(fill(
         provider.upcast_ref(),
@@ -379,14 +390,124 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     native_workspace(&app, &initial);
 }
 
-fn record_editor(title: &str) -> gtk::Dialog {
-    gtk::Window::list_toplevels()
+fn custom_panels(app: &Rc<App>) {
+    glib::idle_add_local_once(|| {
+        let prompt = record_editor("End session");
+        assert!(click_label(prompt.upcast_ref(), "Cancel"));
+    });
+    assert!(!app.confirm("End this running session?", "End session"));
+    glib::idle_add_local_once(|| {
+        let prompt = record_editor("Review agent request");
+        assert!(has_label(&prompt.focused_widget().unwrap(), "Deny"));
+        prompt.close();
+    });
+    assert!(!dialogs::approval(
+        &app.ui.window,
+        "Test profile",
+        "Test request"
+    ));
+
+    let choices = dialogs::Choices::new(&app.ui.choose);
+    let option = choices.add(icons::Icon::Folder, "Choose project");
+    let clicked = Rc::new(Cell::new(false));
+    option.connect_clicked(clone!(@strong clicked=>move |_|clicked.set(true)));
+    choices.open();
+    assert!(option.is_mapped());
+    let popup = option
+        .ancestor(gtk::Popover::static_type())
+        .unwrap()
+        .downcast::<gtk::Popover>()
+        .unwrap();
+    let attached_on_hide = Rc::new(Cell::new(false));
+    popup.connect_hide(clone!(@strong attached_on_hide => move |menu| {
+        attached_on_hide.set(menu.relative_to().is_some());
+    }));
+    option.emit_clicked();
+    assert!(clicked.get());
+    wait_for(|| !option.is_mapped() && popup.relative_to().is_none());
+    assert!(attached_on_hide.get());
+
+    let parent = tempfile::tempdir().unwrap();
+    let folder = parent.path().join("example");
+    fs::create_dir(&folder).unwrap();
+    fs::write(parent.path().join(".env"), "").unwrap();
+    fs::write(parent.path().join("other"), "").unwrap();
+    for (mode, name) in [
+        (picker::Mode::File, ".env"),
+        (picker::Mode::Folder, "example"),
+    ] {
+        glib::timeout_add_local(Duration::from_millis(10), move || {
+            let chooser = record_editor("Choose a path");
+            let tree = find_widget::<gtk::TreeView>(chooser.upcast_ref()).unwrap();
+            let Some(model) = tree.model() else {
+                return glib::ControlFlow::Continue;
+            };
+            let file = mode == picker::Mode::File;
+            assert_eq!(model.iter_n_children(None), if file { 2 } else { 1 });
+            if file {
+                assert!(click_label(chooser.upcast_ref(), "Show hidden"));
+                assert!(fill(chooser.upcast_ref(), "Filter this folder", "env"));
+            }
+            let model = tree.model().unwrap();
+            assert_eq!(model.iter_n_children(None), 1);
+            let iter = model.iter_first().unwrap();
+            assert_eq!(model.value(&iter, 1).get::<String>().unwrap(), name);
+            tree.selection().select_iter(&iter);
+            assert!(click_label(chooser.upcast_ref(), "Choose"));
+            glib::ControlFlow::Break
+        });
+        let selected = picker::choose(
+            &app.ui.window,
+            "Choose a path",
+            "Choose",
+            mode,
+            Some(parent.path().into()),
+        );
+        assert_eq!(selected, Some(parent.path().join(name)));
+    }
+    glib::timeout_add_local(Duration::from_millis(10), move || {
+        let chooser = record_editor("Open folder");
+        let tree = find_widget::<gtk::TreeView>(chooser.upcast_ref()).unwrap();
+        if tree.model().is_none() {
+            return glib::ControlFlow::Continue;
+        }
+        assert!(fill(chooser.upcast_ref(), "Enter a path", "example"));
+        assert!(click_label(chooser.upcast_ref(), "Open"));
+        glib::ControlFlow::Break
+    });
+    assert_eq!(
+        picker::choose(
+            &app.ui.window,
+            "Open folder",
+            "Open",
+            picker::Mode::Folder,
+            Some(parent.path().into())
+        ),
+        Some(folder)
+    );
+
+    glib::idle_add_local_once(|| {
+        assert!(click_label(
+            record_editor("Add project").upcast_ref(),
+            "Cancel"
+        ));
+    });
+    app.choose();
+    assert!(app.project_links.borrow().is_empty());
+}
+
+fn record_editor(title: &str) -> gtk::Window {
+    let window = gtk::Window::list_toplevels()
         .into_iter()
-        .filter_map(|window| window.downcast::<gtk::Dialog>().ok())
+        .filter_map(|window| window.downcast::<gtk::Window>().ok())
         .find(|dialog| {
             dialog.title().as_deref() == Some(title) && dialog.is_visible() && dialog.is_modal()
         })
-        .unwrap_or_else(|| panic!("Missing modal {title}"))
+        .unwrap_or_else(|| panic!("Missing modal {title}"));
+    assert!(window.style_context().has_class("ryn"));
+    assert!(window.titlebar().is_some());
+    assert!(window.transient_for().is_some());
+    window
 }
 
 fn settings_records(app: &Rc<App>) {
@@ -506,12 +627,9 @@ fn settings_records(app: &Rc<App>) {
     assert!(click_label(page, "Updated editor test"));
     let edit = record_editor("Edit memory");
     glib::idle_add_local_once(|| {
-        let confirm = gtk::Window::list_toplevels()
-            .into_iter()
-            .filter_map(|window| window.downcast::<gtk::MessageDialog>().ok())
-            .find(|dialog| dialog.is_visible())
-            .unwrap();
-        confirm.response(gtk::ResponseType::Accept);
+        let confirm = record_editor("Delete");
+        assert!(has_label(&confirm.focused_widget().unwrap(), "Cancel"));
+        assert!(click_label(confirm.upcast_ref(), "Delete"));
     });
     assert!(click_label(edit.upcast_ref(), "Delete memory"));
     wait_for(|| !edit.is_visible());
@@ -559,7 +677,9 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
         },
     );
     w.save(&app.config).unwrap();
-    Agent::save(&app.config, &[agent]).unwrap();
+    let mut other = Agent::from(Profile::Claude);
+    other.options.model = "sonnet".into();
+    Agent::save(&app.config, &[agent, other.clone()]).unwrap();
     app.refresh_profiles();
     app.open_settings(false);
     assert_eq!(app.ui.settings.tabs.current_page(), Some(0));
@@ -571,6 +691,18 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     assert!(click_label(page.upcast_ref(), "Tool permissions"));
     assert!(!permissions.reveals_child());
     settings_records(app);
+    let skill = app.config.join("skills/ryn-fixture");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "Delegate this request. $ARGUMENTS").unwrap();
+    assert!(click_label(page.upcast_ref(), "Skills"));
+    wait_for(|| has_label(page.upcast_ref(), "/ryn-fixture"));
+    assert!(fill(
+        page.upcast_ref(),
+        "Search skills and sources",
+        "ryn-fixture"
+    ));
+    assert!(click_label(page.upcast_ref(), "Refresh"));
+    wait_for(|| has_label(page.upcast_ref(), "/ryn-fixture"));
     for section in [
         "Projects",
         "Instructions",
@@ -582,8 +714,15 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     }
     app.close_settings();
     let path = folder.to_path_buf();
+    let worker_skill = folder.join(".ryn/skills/ryn-worker");
+    fs::create_dir_all(&worker_skill).unwrap();
+    fs::write(
+        worker_skill.join("SKILL.md"),
+        "---\ndescription: Worker fixture\n---\nWorker task is $ARGUMENTS",
+    )
+    .unwrap();
     let fixture = thread::spawn(move || {
-        for i in 0..4 {
+        for i in 0..6 {
             let (mut conn, _) = server.accept().unwrap();
             let mut reader = BufReader::new(&mut conn);
             let mut len = 0;
@@ -609,7 +748,28 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
                         .unwrap()
                         .contains("coordinate work")
                 );
-                let args = json!({"project":path,"message":"Test assignment"}).to_string();
+                assert!(
+                    msgs[1]["content"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Delegate this request. Check files")
+                );
+                let args = json!({"project":path,"query":"ryn-worker"}).to_string();
+                let msg = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"list","function":{"name":"ryn_list_skills","arguments":args}}]},"finish_reason":"tool_calls"}]});
+                format!("data: {msg}\n\ndata: [DONE]\n\n")
+            } else if i == 1 {
+                let result = msgs[3]["content"].as_str().unwrap();
+                assert!(!result.contains("Worker task is"));
+                let result: Value = serde_json::from_str(result).unwrap();
+                let selected = &result["skills"][0];
+                assert_eq!(selected["skill"], "ryn-worker");
+                assert!(
+                    selected["skill_id"]
+                        .as_str()
+                        .unwrap()
+                        .contains(".ryn/skills/ryn-worker/")
+                );
+                let args = json!({"project":path,"message":"Test assignment","skill":selected["skill"],"skill_id":selected["skill_id"]}).to_string();
                 let msg = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"first","function":{"name":"ryn_create_","arguments":""}}]}}]});
                 let rest = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"chat","arguments":args}}]},"finish_reason":"tool_calls"}]});
                 format!("data: {msg}\n\ndata: {rest}\n\ndata: [DONE]\n\n")
@@ -622,12 +782,20 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
                                 .unwrap()
                                 .contains("worker rules")
                         );
-                        assert_eq!(msgs[1]["content"], "Test assignment");
+                        let prompt = msgs.as_array().unwrap().last().unwrap()["content"]
+                            .as_str()
+                            .unwrap();
+                        let expected = if i == 4 {
+                            "Follow up"
+                        } else {
+                            "Test assignment"
+                        };
+                        assert!(prompt.ends_with(&format!("Worker task is {expected}")));
                         "Work done"
                     }
                     "main" => {
-                        assert_eq!(msgs[3]["role"], "tool");
-                        assert!(msgs[3]["content"].as_str().unwrap().contains("Working"));
+                        assert_eq!(msgs[5]["role"], "tool");
+                        assert!(msgs[5]["content"].as_str().unwrap().contains("Working"));
                         "Assigned"
                     }
                     "switched" => {
@@ -649,24 +817,80 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     });
     app.ui.orchestrator.emit_clicked();
     let parent = app.chats.borrow()[MAIN].clone();
+    let list = find_widget::<gtk::ListBox>(parent.page.upcast_ref()).unwrap();
+    let composer = parent.page.children().last().unwrap().clone();
+    let entry = find_widget::<gtk::TextView>(&composer).unwrap();
+    let buffer = entry.buffer().unwrap();
+    buffer.set_text("/ryn:mem");
+    wait_for(|| list.is_mapped() && list.selected_row().is_some());
+    let selected = list.selected_row().unwrap();
+    assert!(has_label(selected.upcast_ref(), "/ryn:memory"));
+    list.emit_by_name::<()>("row-activated", &[&selected]);
+    assert_eq!(
+        buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), false)
+            .unwrap(),
+        "/ryn:memory "
+    );
+    assert!(!list.is_mapped());
+    buffer.set_text("");
+    let mut approvals = 0;
     glib::timeout_add_local(Duration::from_millis(20), move || {
         for window in gtk::Window::list_toplevels() {
-            if let Ok(dialog) = window.downcast::<gtk::Dialog>()
+            if let Ok(dialog) = window.downcast::<gtk::Window>()
                 && dialog.title().as_deref() == Some("Review agent request")
             {
-                dialog.response(gtk::ResponseType::Accept);
-                return glib::ControlFlow::Break;
+                assert!(click_label(dialog.upcast_ref(), "Allow once"));
+                approvals += 1;
+                if approvals == 3 {
+                    return glib::ControlFlow::Break;
+                }
             }
         }
         glib::ControlFlow::Continue
     });
-    app.ask(&parent, "Delegate this".into()).unwrap();
+    buffer.set_text("/ryn-fixt");
+    wait_for(|| {
+        list.is_mapped()
+            && list
+                .selected_row()
+                .is_some_and(|row| has_label(row.upcast_ref(), "/ryn-fixture"))
+    });
+    list.emit_by_name::<()>("row-activated", &[&list.selected_row().unwrap()]);
+    buffer.insert_at_cursor("Check files");
+    assert!(click_label(&composer, "Send"));
     wait_for(|| app.chats.borrow().values().all(|c| !c.busy()));
     let db = history::History::open(&app.data).unwrap();
     assert_eq!(db.read(MAIN).unwrap().last().unwrap().text, "Assigned");
     let tasks = app.visible_tasks(&db, &w).unwrap();
     assert_eq!(tasks[0][3], "Completed");
     let worker = app.restore(&tasks[0][0]).unwrap();
+    assert_eq!(
+        db.read(&worker.id).unwrap()[0].text,
+        "/ryn-worker Test assignment"
+    );
+    let context = glib::MainContext::default();
+    context
+        .block_on(app.execute_tool(
+            &parent,
+            "ryn_send",
+            &json!({"chat":worker.id,"message":"Follow up","skill":"ryn-worker"}),
+        ))
+        .unwrap();
+    wait_for(|| !worker.busy());
+    let messages = db.read(&worker.id).unwrap();
+    assert_eq!(messages[2].text, "/ryn-worker Follow up");
+    assert_eq!(messages[3].text, "Work done");
+    let mut private = Workspace::load(&app.config).unwrap();
+    private.projects.get_mut(folder).unwrap().private = true;
+    private.save(&app.config).unwrap();
+    assert!(
+        context
+            .block_on(app.execute_tool(&parent, "ryn_list_skills", &json!({"project":folder})))
+            .is_err()
+    );
+    private.projects.get_mut(folder).unwrap().private = false;
+    private.save(&app.config).unwrap();
     app.focus_chat(&worker);
     assert!(worker.page.is_child_visible());
     app.dismiss_chat(&worker);
@@ -689,8 +913,66 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     assert!(!saved.monitor && saved.notify);
     assert_ne!(app.chats.borrow()[MAIN].page, parent.page);
     let parent = app.chats.borrow()[MAIN].clone();
-    app.ask(&parent, "Continue".into()).unwrap();
+    let profile = find_widget::<gtk::Button>(parent.page.upcast_ref()).unwrap();
+    assert!(has_label(profile.upcast_ref(), &parent.agent.name));
+    app.ask(&parent, "Continue".into(), None).unwrap();
+    assert!(!profile.is_sensitive());
     wait_for(|| !parent.busy());
+    assert!(profile.is_sensitive());
     assert_eq!(db.read(MAIN).unwrap().last().unwrap().text, "Continued");
     fixture.join().unwrap();
+
+    let draft = |chat: &chats::Chat| {
+        let composer = chat.page.children().pop().unwrap();
+        find_widget::<gtk::TextView>(&composer)
+            .unwrap()
+            .buffer()
+            .unwrap()
+    };
+    draft(&parent).set_text("Unsent draft");
+    profile.emit_clicked();
+    let menu = gtk::grab_get_current().unwrap();
+    assert!(click_label(&menu, &parent.agent.name));
+    wait_for(|| !menu.is_mapped());
+    assert_eq!(Workspace::load(&app.config).unwrap().model, "switched");
+    profile.emit_clicked();
+    assert!(!app.ui.settings.modal.is_open());
+    let menu = gtk::grab_get_current().unwrap();
+    assert!(has_label(&menu, "✓"));
+    assert!(has_label(&menu, "Manage profiles…"));
+    assert!(click_label(&menu, &other.name));
+    let switched = app.chats.borrow()[MAIN].clone();
+    assert!(switched.page.is_child_visible());
+    assert!(!app.ui.settings.modal.is_open());
+    assert_eq!(switched.agent, other);
+    let saved = Workspace::load(&app.config).unwrap();
+    assert_eq!(saved.profile, other.id);
+    assert!(saved.model.is_empty());
+    assert_eq!(saved.projects[folder].profile, parent.agent.id);
+    let buffer = draft(&switched);
+    assert_eq!(
+        buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), false)
+            .unwrap(),
+        "Unsent draft"
+    );
+    let transcript = find_widget::<gtk::TextView>(switched.page.upcast_ref())
+        .unwrap()
+        .buffer()
+        .unwrap();
+    assert!(
+        transcript
+            .text(&transcript.start_iter(), &transcript.end_iter(), false)
+            .unwrap()
+            .contains("Continued")
+    );
+    wait_for(|| !menu.is_mapped());
+    assert!(click_label(switched.page.upcast_ref(), &other.name));
+    let menu = gtk::grab_get_current().unwrap();
+    let focused = app.ui.window.focused_widget().unwrap();
+    assert!(has_label(&focused, &other.name) && has_label(&focused, "✓"));
+    assert!(click_label(&menu, "Manage profiles…"));
+    assert!(app.ui.settings.modal.is_open());
+    assert_eq!(app.ui.settings.tabs.current_page(), Some(1));
+    app.close_settings();
 }

@@ -3,17 +3,20 @@ mod archive;
 mod capture;
 mod chats;
 mod credentials;
+mod dialogs;
 mod explorer;
 mod history;
 mod icons;
 mod landing;
 mod memory;
 mod modal;
+mod picker;
 mod preferences;
 mod profile;
 mod projects;
 mod runtime;
 mod settings;
+mod skills;
 mod sqlite;
 mod terminal;
 mod theme;
@@ -130,9 +133,9 @@ impl App {
         ui.orchestrator
             .connect_clicked(clone!(@weak app=>move |_| app.open_main()));
         ui.setup_profile
-            .connect_clicked(clone!(@weak app => move |_| {
+            .connect_clicked(clone!(@weak app => move |button| {
                 if app.has_managed_profile() {
-                    app.open_settings(false);
+                    app.profile_menu(button, None);
                 } else {
                     app.open_settings(true);
                     if app.ui.settings.profiles.add.is_sensitive() {
@@ -247,49 +250,21 @@ impl App {
     }
 
     fn confirm(&self, message: &str, action: &str) -> bool {
-        Self::confirm_for(&self.ui.window, message, action)
-    }
-
-    fn confirm_for(parent: &impl IsA<gtk::Window>, message: &str, action: &str) -> bool {
-        let dialog = gtk::MessageDialog::new(
-            Some(parent),
-            gtk::DialogFlags::MODAL,
-            gtk::MessageType::Question,
-            gtk::ButtonsType::None,
-            message,
-        );
-        dialog.add_button("Cancel", gtk::ResponseType::Cancel);
-        dialog.add_button(action, gtk::ResponseType::Accept);
-        dialog.set_default_response(gtk::ResponseType::Cancel);
-        let accepted = dialog.run() == gtk::ResponseType::Accept;
-        dialog.close();
-        accepted
+        dialogs::confirm(&self.ui.window, message, action)
     }
 
     fn error(&self, message: &str) {
-        let dialog = gtk::MessageDialog::new(
-            Some(&self.ui.window),
-            gtk::DialogFlags::MODAL,
-            gtk::MessageType::Error,
-            gtk::ButtonsType::Close,
-            message,
-        );
-        dialog.run();
-        dialog.close();
+        dialogs::error(&self.ui.window, message)
     }
 
     fn choose(self: &Rc<Self>) {
-        let picker = gtk::FileChooserNative::new(
-            Some("Add project"),
-            Some(&self.ui.window),
-            gtk::FileChooserAction::SelectFolder,
-            Some("Add project"),
-            Some("Cancel"),
-        );
-        picker.set_current_folder(glib::home_dir());
-        if picker.run() == gtk::ResponseType::Accept
-            && let Some(path) = picker.filename()
-        {
+        if let Some(path) = picker::choose(
+            &self.ui.window,
+            "Add project",
+            "Add project",
+            picker::Mode::Folder,
+            None,
+        ) {
             self.add_project(&path);
         }
     }
@@ -491,24 +466,21 @@ impl App {
             .borrow()
             .clone()
             .ok_or("Open a project first.")?;
-        let menu = gtk::Menu::new();
+        let menu = dialogs::Choices::new(b);
         let agents = self.agents.borrow();
         let app = self;
         for agent in agents.iter() {
             let Ok(selected) = w.resolve(&agents, Some(&folder), &agent.id, "") else {
                 continue;
             };
-            let item = gtk::MenuItem::with_label(&format!("Start with {}", agent.name));
-            item.connect_activate(clone!(@weak app=>move |_|app.launch(selected.clone())));
-            menu.append(&item);
+            let item = menu.add(icons::Icon::Agents, &format!("Start with {}", agent.name));
+            item.connect_clicked(clone!(@weak app=>move |_|app.launch(selected.clone())));
         }
-        let project = gtk::MenuItem::with_label("Project defaults…");
-        project.connect_activate(clone!(@weak app => move |_| {
+        let project = menu.add(icons::Icon::Settings, "Project defaults…");
+        project.connect_clicked(clone!(@weak app => move |_| {
             app.open_workspace_settings(preferences::Section::Projects, &folder.to_string_lossy());
         }));
-        menu.append(&project);
-        menu.show_all();
-        menu.popup_at_widget(b, gdk::Gravity::SouthWest, gdk::Gravity::NorthWest, None);
+        menu.open();
         Ok(())
     }
 
@@ -701,10 +673,7 @@ fn main() {
         match folder.canonicalize() {
             Ok(path) if app.registered(&path) => app.open_project(&path),
             Ok(path) if path.is_dir() => {
-                if app.confirm(
-                    &format!("Add {} to your projects?", path.display()),
-                    "Add project",
-                ) {
+                if dialogs::add_project(&app.ui.window, &path) {
                     app.add_project(&path);
                 }
             }

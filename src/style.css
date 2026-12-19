@@ -633,20 +633,20 @@ window.ryn decoration {
   font-weight: 600;
 }
 
-.ryn .settings scrollbar,
-.ryn .settings scrollbar trough {
+.ryn scrollbar,
+.ryn scrollbar trough {
   background: transparent;
   border: none;
   min-width: 7px;
 }
-.ryn .settings scrollbar slider {
+.ryn scrollbar slider {
   min-width: 5px;
   min-height: 24px;
   background: alpha(@ryn_muted, 0.32);
   border: none;
   border-radius: 6px;
 }
-.ryn .settings scrollbar slider:hover {
+.ryn scrollbar slider:hover {
   background: alpha(@ryn_muted, 0.65);
 }
 
@@ -972,4 +972,104 @@ window.ryn decoration {
 .ryn.record-dialog textview text {
   color: @ryn_text;
   background: @ryn_card;
+}
+
+.ryn.record-dialog .dialog-message {
+  color: @ryn_text;
+  padding: 22px 24px 26px;
+  font-size: 15px;
+}
+.ryn.record-dialog .actions .destructive {
+  background: @ryn_danger;
+  color: @ryn_canvas;
+  font-weight: 600;
+}
+.ryn.record-dialog .actions .destructive:hover {
+  background: shade(@ryn_danger, 0.9);
+}
+.ryn.record-dialog button:disabled {
+  opacity: 0.48;
+}
+.ryn .picker {
+  padding: 16px 20px;
+}
+.ryn .picker .tool {
+  margin: 0;
+  min-width: 34px;
+}
+.ryn .picker .db-action:checked {
+  color: @ryn_link;
+  background: @ryn_selection;
+  border-color: @ryn_selection_edge;
+}
+.ryn .picker-list,
+.ryn list,
+.ryn list row {
+  background: @ryn_card;
+  color: @ryn_text;
+}
+.ryn .picker-list:hover,
+.ryn list row:hover {
+  background: @ryn_hover;
+}
+.ryn .picker-list:selected,
+.ryn list row:selected {
+  color: @ryn_link;
+  background: @ryn_selection;
+}
+.ryn.record-dialog .actions .error {
+  color: @ryn_danger;
+}
+popover.ryn-choices {
+  padding: 6px;
+  color: @ryn_text;
+  background: @ryn_card;
+  border: 1px solid @ryn_card_border;
+  border-radius: 12px;
+  box-shadow: 0 4px 12px alpha(@ryn_shadow, 0.3);
+}
+popover.ryn-choices viewport {
+  background: @ryn_card;
+}
+.ryn .popup-option {
+  padding: 9px 12px;
+  min-width: 180px;
+}
+.ryn .popup-option:focus,
+.ryn .popup-option:hover {
+  background: @ryn_selection;
+  color: @ryn_link;
+}
+.ryn .popup-option:disabled {
+  color: @ryn_muted;
+}
+.ryn selection,
+.ryn entry selection,
+.ryn textview text selection {
+  background: @ryn_primary;
+  color: @ryn_primary_text;
+}
+menu {
+  background: @ryn_card;
+  color: @ryn_text;
+  padding: 6px;
+  border: 1px solid @ryn_card_border;
+  border-radius: 10px;
+}
+menu menuitem {
+  background: transparent;
+  color: @ryn_text;
+  padding: 6px 10px;
+  border-radius: 6px;
+}
+menu menuitem:hover {
+  background: @ryn_selection;
+  color: @ryn_link;
+}
+menu menuitem:disabled {
+  color: @ryn_muted;
+}
+menu separator {
+  background: @ryn_divider;
+  margin: 4px;
 }

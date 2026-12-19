@@ -10,9 +10,9 @@ use crate::{
     view::{button, label, styled, tool},
 };
 use gtk::{
-    Box, Button, Dialog,
+    Box, Button,
     Orientation::{Horizontal, Vertical},
-    Overlay, ResponseType,
+    Overlay, Window,
     glib::{self, clone},
     prelude::*,
 };
@@ -64,8 +64,15 @@ impl Settings {
         tabs.set_show_border(false);
         panel.pack_start(&tab_indicator(&tabs), true, true, 0);
         use Section::*;
-        let workspace =
-            SettingsPanel::new([Orchestrator, Projects, Instructions, Memory, Context, Usage]);
+        let workspace = SettingsPanel::new([
+            Orchestrator,
+            Projects,
+            Instructions,
+            Memory,
+            Skills,
+            Context,
+            Usage,
+        ]);
         tabs.append_page(&workspace.page, Some(&tab(Icon::Mark, "Workspace")));
         let agents = SettingsPanel::new([Profiles, Providers, Servers]);
         tabs.append_page(&agents.page, Some(&tab(Icon::Agents, "Agents")));
@@ -114,69 +121,55 @@ impl Settings {
     }
 }
 
+type OnSaved = std::boxed::Box<dyn FnOnce()>;
+#[derive(Clone, Default)]
+pub(crate) struct Saved(Rc<Cell<Option<OnSaved>>>);
+impl Saved {
+    pub fn connect(&self, callback: impl FnOnce() + 'static) {
+        self.0.set(Some(std::boxed::Box::new(callback)));
+    }
+    pub fn finish(&self, dialog: &Window) {
+        if let Some(callback) = self.0.take() {
+            callback();
+        }
+        dialog.close();
+    }
+}
+
 pub(crate) struct Editor {
-    pub dialog: Dialog,
+    pub dialog: Window,
     pub form: Box,
     pub actions: Box,
     pub save: Button,
+    pub saved: Saved,
 }
 
 impl Editor {
-    pub fn new(parent: &impl IsA<gtk::Window>, shape: Icon, title: &str, save_label: &str) -> Self {
-        let dialog = crate::view::app_window(Dialog::with_buttons(
-            Some(title),
-            Some(parent),
-            gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
-            &[],
-        ));
-        dialog.style_context().add_class("record-dialog");
-        dialog.set_position(gtk::WindowPosition::CenterOnParent);
-        dialog.set_default_size(560, -1);
-        let heading = styled(Box::new(Horizontal, 10), "workspace-header");
-        heading.add(&icon(shape, 20));
-        heading.pack_start(&label(title, "workspace-title"), true, true, 0);
-        let close = crate::view::tool(Icon::Close, "Close");
-        close.connect_clicked(clone!(@weak dialog => move |_| dialog.close()));
-        heading.add(&close);
-        dialog.set_titlebar(Some(&heading));
-        let area = dialog.content_area();
+    pub fn new(parent: &Window, shape: Icon, title: &str, save_label: &str) -> Self {
+        let panel = crate::dialogs::Panel::new(parent, shape, title, 560);
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
         scroll.set_propagate_natural_height(true);
         scroll.set_max_content_height(380);
         let form = styled(Box::new(Vertical, 12), "workspace-form");
         scroll.add(&form);
-        area.pack_start(&scroll, true, true, 0);
-        let actions = styled(Box::new(Horizontal, 8), "actions");
-        let save = button("start", &gtk::Label::new(Some(save_label)));
-        actions.pack_end(&save, false, false, 0);
-        let cancel = button("cancel", &gtk::Label::new(Some("Cancel")));
-        cancel.connect_clicked(clone!(@weak dialog => move |_| dialog.close()));
-        actions.pack_end(&cancel, false, false, 0);
-        area.add(&actions);
-        dialog.connect_delete_event(|dialog, _| {
-            if dialog.is_deletable() {
-                glib::Propagation::Proceed
-            } else {
-                glib::Propagation::Stop
-            }
-        });
-        dialog.connect_response(|dialog, response| {
-            if response != ResponseType::DeleteEvent {
-                dialog.close();
-            }
-        });
+        panel.body.pack_start(&scroll, true, true, 0);
+        let save = panel.action("start", save_label);
+        panel.dismiss("Cancel");
         Self {
-            dialog,
+            dialog: panel.window,
             form,
-            actions,
+            actions: panel.actions,
             save,
+            saved: Saved::default(),
         }
     }
 
-    pub fn set_busy(dialog: &Dialog, busy: bool) {
-        // Disabling the whole dialog drops GTK’s modal grab when another editor is underneath.
-        dialog.content_area().set_sensitive(!busy);
+    pub fn set_busy(dialog: &Window, busy: bool) {
+        // Disabling the whole window drops GTK’s modal grab when another editor is underneath.
+        if let Some(frame) = dialog.child() {
+            frame.set_sensitive(!busy);
+        }
         if let Some(bar) = dialog.titlebar() {
             bar.set_sensitive(!busy);
         }

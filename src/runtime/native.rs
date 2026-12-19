@@ -192,7 +192,8 @@ async fn parse(mut r: reqwest::Response, events: &Events) -> Result<Response> {
     Ok(out)
 }
 
-pub async fn complete(turn: Turn) -> Result<Output> {
+pub async fn complete(mut turn: Turn) -> Result<Output> {
+    turn.resolve_command().await?;
     let opts = &turn.agent.options;
     let provider = turn
         .workspace
@@ -209,6 +210,9 @@ pub async fn complete(turn: Turn) -> Result<Output> {
     })).collect::<Vec<_>>();
     let mut messages = vec![json!({"role":"system","content":turn.instructions})];
     messages.extend(turn.history.clone());
+    if !turn.context.is_empty() {
+        turn.message = format!("{}\n\nCurrent request\n{}", turn.context, turn.message);
+    }
     messages.push(json!({"role":"user","content":turn.message}));
     let mut output = Output::default();
     let mut remaining = turn.workspace.recent.max(12000);

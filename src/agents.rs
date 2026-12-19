@@ -18,7 +18,7 @@ use std::rc::Rc;
 pub struct AgentPanel {
     pub page: Stack,
     pub add: Button,
-    editor: glib::WeakRef<gtk::Dialog>,
+    editor: glib::WeakRef<gtk::Window>,
     refresh: Button,
     rows: Box,
     error: Label,

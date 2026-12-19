@@ -105,6 +105,8 @@ pub struct Workspace {
     pub providers: BTreeMap<String, Provider>,
     pub projects: BTreeMap<PathBuf, Project>,
     pub servers: BTreeMap<String, String>,
+    pub skill_dirs: Vec<PathBuf>,
+    pub hidden_skills: std::collections::BTreeSet<String>,
     pub global: String,
     pub profile: String,
     pub model: String,
@@ -125,6 +127,8 @@ impl Default for Workspace {
             providers: Default::default(),
             projects: Default::default(),
             servers: Default::default(),
+            skill_dirs: vec![],
+            hidden_skills: Default::default(),
             global: String::new(),
             profile: String::new(),
             model: String::new(),
@@ -163,6 +167,13 @@ impl Workspace {
             || !(1..=32).contains(&self.rounds)
         {
             return Err("Use 512–500000 recent characters, up to 100000 memory characters and 1–32 tool rounds.".into());
+        }
+        if self
+            .skill_dirs
+            .iter()
+            .any(|p| !p.is_absolute() || p.as_os_str().as_encoded_bytes().contains(&0))
+        {
+            return Err("Use absolute skill directories.".into());
         }
         for p in self.providers.values() {
             p.validate()?;

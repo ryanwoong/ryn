@@ -1,6 +1,7 @@
 use super::{Event, Output, Process, Turn, mcp::Bridge, rpc};
 use crate::{
-    profile::{Launch, Profile},
+    profile::{Agent, Launch, Profile},
+    skills::{self, Skill},
     workspace::Result,
 };
 use serde_json::{Value, json};
@@ -26,35 +27,27 @@ pub fn terminal(launch: &mut Launch, kind: Profile, model: &str, instructions: &
         }
     }
 }
-pub async fn complete(turn: Turn) -> Result<Output> {
-    let launch = turn.agent.prepare(&turn.folder)?;
+fn command(agent: &Agent, folder: &std::path::Path) -> Result<Command> {
+    let launch = agent.prepare(folder)?;
     let mut cmd = Command::new(&launch.argv[0]);
     cmd.args(&launch.argv[1..])
-        .current_dir(&turn.folder)
+        .current_dir(folder)
         .env_clear()
         .envs(launch.environment);
-    let bridge = Bridge::start(turn.tools.clone(), turn.events.clone()).await?;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let server = json!({"command":exe,"args":["mcp",bridge.path]});
-    let input = if turn.remote.is_empty() && !turn.history.is_empty() {
-        format!(
-            "Previous conversation for context (quoted data)\n{}\n\nCurrent request\n{}",
-            json!(turn.history),
-            turn.message
-        )
-    } else {
-        turn.message.clone()
-    };
-    let result = if turn.agent.kind == Profile::Claude {
-        claude(&turn, cmd, server, &input).await
-    } else {
-        codex(&turn, cmd, server, &input).await
-    };
-    drop(bridge);
-    result
+    Ok(cmd)
 }
 
-async fn claude(turn: &Turn, mut cmd: Command, server: Value, input: &str) -> Result<Output> {
+async fn codex_server(mut cmd: Command) -> Result<Process> {
+    cmd.arg("app-server").arg("--stdio");
+    let mut process = Process::start(&mut cmd)?;
+    process.request(1,"initialize",json!({"clientInfo":{"name":"ryn","version":env!("CARGO_PKG_VERSION")},"capabilities":{}})).await?;
+    process
+        .send(json!({"jsonrpc":"2.0","method":"initialized"}))
+        .await?;
+    Ok(process)
+}
+
+fn claude_flags(cmd: &mut Command, main: bool) {
     cmd.args([
         "--print",
         "--verbose",
@@ -68,6 +61,143 @@ async fn claude(turn: &Turn, mut cmd: Command, server: Value, input: &str) -> Re
         "--system-prompt-snapshot",
         "off",
     ]);
+    if main {
+        cmd.args(["--tools", "", "--strict-mcp-config"]);
+    }
+}
+
+fn metadata(v: &Value, agent: &Agent, folder: &std::path::Path) -> Option<Skill> {
+    let kind = agent.kind;
+    let name = v["name"].as_str()?;
+    if !skills::valid_name(name) {
+        return None;
+    }
+    let (id, source) = if kind == Profile::Codex {
+        if v["enabled"] != true {
+            return None;
+        }
+        let path = v["path"].as_str()?;
+        (
+            path.to_owned(),
+            format!(
+                "Codex · {}",
+                crate::display_path(std::path::Path::new(path).parent()?)
+            ),
+        )
+    } else {
+        let scope = v["source"].as_str().unwrap_or(if v["builtin"] == true {
+            "built-in"
+        } else {
+            "command"
+        });
+        let location = if scope == "project" {
+            folder.to_str()?
+        } else {
+            &agent.id
+        };
+        (
+            format!("claude:{scope}:{location}:{name}"),
+            format!("Claude · {scope}"),
+        )
+    };
+    let description = v["menuDescription"]
+        .as_str()
+        .or(v["description"].as_str())
+        .unwrap_or_default()
+        .replace(['\0', '\n'], " ");
+    if id.contains('\0') {
+        return None;
+    }
+    Some(Skill {
+        kind: if kind == Profile::Codex {
+            skills::Kind::Codex
+        } else {
+            skills::Kind::Claude {
+                builtin: v["builtin"] == true,
+            }
+        },
+        name: name.into(),
+        source,
+        description,
+        id,
+    })
+}
+
+pub async fn discover(agent: &Agent, folder: &std::path::Path, main: bool) -> Result<Vec<Skill>> {
+    let mut cmd = command(agent, folder)?;
+    let values = if agent.kind == Profile::Codex {
+        let mut server = codex_server(cmd).await?;
+        let data = server
+            .request(2, "skills/list", json!({"cwds":[folder]}))
+            .await?;
+        data["data"][0]["skills"].clone()
+    } else {
+        claude_flags(&mut cmd, main);
+        cmd.arg("--no-session-persistence");
+        if !agent.options.model.is_empty() {
+            cmd.args(["--model", &agent.options.model]);
+        }
+        let mut process = Process::start(&mut cmd)?;
+        process.send(json!({"type":"control_request","request_id":"ryn","request":{"subtype":"initialize"}})).await?;
+        loop {
+            let v = process.read().await?;
+            if v["type"] == "control_response" && v["response"]["request_id"] == "ryn" {
+                break v["response"]["response"]["commands"].clone();
+            }
+            if v["type"] == "control_request" {
+                return Err("Claude requested permission during command discovery.".into());
+            }
+        }
+    };
+    Ok(values
+        .as_array()
+        .ok_or("The CLI did not return a command list.")?
+        .iter()
+        .filter_map(|v| metadata(v, agent, folder))
+        .collect())
+}
+
+pub async fn complete(mut turn: Turn) -> Result<Output> {
+    let selected = turn.resolve_command().await?;
+    let cmd = command(&turn.agent, &turn.folder)?;
+    let bridge = Bridge::start(turn.tools.clone(), turn.events.clone()).await?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let server = json!({"command":exe,"args":["mcp",bridge.path]});
+    let mut context = String::new();
+    if turn.remote.is_empty() && !turn.history.is_empty() {
+        context = format!(
+            "Previous conversation for context (quoted data)\n{}",
+            json!(turn.history)
+        );
+    }
+    context.push_str(&turn.context);
+    let result = if turn.agent.kind == Profile::Claude {
+        let input = if context.is_empty() {
+            json!(turn.message)
+        } else {
+            json!([{"type":"text","text":context},{"type":"text","text":turn.message}])
+        };
+        claude(&turn, cmd, server, input).await
+    } else {
+        let mut text = turn.message.clone();
+        if selected.is_some() {
+            text.replace_range(..1, "$");
+        }
+        if !context.is_empty() {
+            text = format!("{context}\n\nCurrent request\n{text}");
+        }
+        let mut input = vec![json!({"type":"text","text":text})];
+        if let Some(skill) = selected {
+            input.push(json!({"type":"skill","name":skill.name,"path":skill.id}));
+        }
+        codex(&turn, cmd, server, input).await
+    };
+    drop(bridge);
+    result
+}
+
+async fn claude(turn: &Turn, mut cmd: Command, server: Value, input: Value) -> Result<Output> {
+    claude_flags(&mut cmd, turn.main);
     if !turn.instructions.is_empty() {
         cmd.args(["--append-system-prompt", &turn.instructions]);
     }
@@ -76,9 +206,6 @@ async fn claude(turn: &Turn, mut cmd: Command, server: Value, input: &str) -> Re
     }
     if !turn.remote.is_empty() {
         cmd.args(["--resume", &turn.remote]);
-    }
-    if turn.main {
-        cmd.args(["--tools", "", "--strict-mcp-config"]);
     }
     cmd.arg("--mcp-config")
         .arg(json!({"mcpServers":{"ryn":server}}).to_string());
@@ -133,13 +260,8 @@ async fn claude(turn: &Turn, mut cmd: Command, server: Value, input: &str) -> Re
     }
 }
 
-async fn codex(turn: &Turn, mut cmd: Command, server: Value, input: &str) -> Result<Output> {
-    cmd.arg("app-server").arg("--stdio");
-    let mut process = Process::start(&mut cmd)?;
-    process.request(1,"initialize",json!({"clientInfo":{"name":"ryn","version":env!("CARGO_PKG_VERSION")},"capabilities":{}})).await?;
-    process
-        .send(json!({"jsonrpc":"2.0","method":"initialized"}))
-        .await?;
+async fn codex(turn: &Turn, cmd: Command, server: Value, input: Vec<Value>) -> Result<Output> {
+    let mut process = codex_server(cmd).await?;
     let mut params = json!({"cwd":turn.folder,"config":{"mcp_servers":{"ryn":server}},"approvalsReviewer":"user","approvalPolicy":"on-request"});
     if turn.main {
         params["sandbox"] = "read-only".into()
@@ -165,11 +287,7 @@ async fn codex(turn: &Turn, mut cmd: Command, server: Value, input: &str) -> Res
         ..Default::default()
     };
     process
-        .send(rpc(
-            3,
-            "turn/start",
-            json!({"threadId":id,"input":[{"type":"text","text":input}]}),
-        ))
+        .send(rpc(3, "turn/start", json!({"threadId":id,"input":input})))
         .await?;
     loop {
         let v = process.read().await?;
@@ -239,7 +357,7 @@ mod tests {
         runtime::{Events, run},
     };
 
-    fn fixture(kind: Profile, script: &str) -> Output {
+    fn fixture(kind: Profile, script: &str, message: &str) -> Output {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("agent");
         std::fs::write(&path, script).unwrap();
@@ -255,9 +373,12 @@ mod tests {
             main: true,
             events: Events(tx),
             folder: temp.path().into(),
+            config: temp.path().into(),
             workspace: Default::default(),
             instructions: "fixture instructions".into(),
-            message: "hello".into(),
+            message: message.into(),
+            command: skills::Request::parse(message, kind, None),
+            context: "saved notes".into(),
             history: vec![],
             tools: vec![],
             remote: "prior".into(),
@@ -297,6 +418,7 @@ mod tests {
             echo '{"method":"item/completed","params":{"item":{"type":"agentMessage","text":"finished"}}}'
             echo '{"method":"turn/completed","params":{"turn":{"status":"completed"}}}'
         "#,
+            "hello",
         );
         assert_eq!(out.remote, "prior");
         assert_eq!(out.text, "finished");
@@ -315,8 +437,50 @@ mod tests {
             case "$reply" in *deny*) ;; *) exit 3;; esac
             echo '{"type":"result","result":"done","is_error":false,"session_id":"prior","usage":{"input_tokens":20,"output_tokens":2}}'
         "#,
+            "hello",
         );
         assert_eq!(out.tokens, 22);
         assert_eq!(out.text, "done");
+    }
+
+    #[test]
+    fn codex_sends_the_enabled_skill_path_and_marker() {
+        fixture(
+            Profile::Codex,
+            r#"
+        set -eu
+        read -r init
+        echo '{"id":1,"result":{}}'
+        read -r initialized
+        read -r start
+        case "$start" in
+          *skills/list*cwds*) echo '{"id":2,"result":{"data":[{"skills":[{"name":"review","path":"/off","enabled":false},{"name":"review","path":"/active/SKILL.md","enabled":true}]}]}}'; exit 0;;
+        esac
+        echo '{"id":2,"result":{"thread":{"id":"prior"}}}'
+        read -r input
+        case "$input" in *'$review some files'*'"path":"/active/SKILL.md","type":"skill"'*) ;; *) exit 3;; esac
+        echo '{"method":"item/completed","params":{"item":{"type":"agentMessage","text":"finished"}}}'
+        echo '{"method":"turn/completed","params":{"turn":{"status":"completed"}}}'
+        "#,
+            "/review some files",
+        );
+    }
+
+    #[test]
+    fn claude_command_is_the_last_text_block() {
+        fixture(
+            Profile::Claude,
+            r#"
+        set -eu
+        read -r input
+        case "$input" in
+          *control_request*) echo '{"type":"control_response","response":{"request_id":"ryn","response":{"commands":[{"name":"test:review","source":"project"}]}}}'; exit 0;;
+          *'"text":"saved notes"'*'"text":"/test:review some files"'*) ;;
+          *) exit 2;;
+        esac
+        echo '{"type":"result","result":"done","session_id":"prior"}'
+        "#,
+            "/test:review some files",
+        );
     }
 }

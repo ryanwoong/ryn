@@ -41,15 +41,13 @@ fn columns(items: &[&dyn AsRef<gtk::Widget>]) -> Box {
     row
 }
 
-fn path_field(dialog: &gtk::Dialog, title: &'static str, input: &Entry, folder: bool) -> Box {
+fn path_field(dialog: &gtk::Window, title: &'static str, input: &Entry, folder: bool) -> Box {
     let row = Box::new(Horizontal, 8);
     row.pack_start(input, true, true, 0);
     let browse = action("Browse…");
     browse.connect_clicked(clone!(@weak dialog, @weak input => move |_| {
-        let picker = gtk::FileChooserNative::new(Some(title), Some(&dialog),
-            if folder { gtk::FileChooserAction::SelectFolder } else { gtk::FileChooserAction::Open },
-            Some("Choose"), Some("Cancel"));
-        if picker.run() == gtk::ResponseType::Accept && let Some(path) = picker.filename() {
+        let mode=if folder{crate::picker::Mode::Folder}else{crate::picker::Mode::File};
+        if let Some(path)=crate::picker::choose(&dialog,title,"Choose",mode,path_input(&input.text())){
             input.set_text(&path.to_string_lossy());
         }
     }));
@@ -360,7 +358,7 @@ impl App {
             remove.connect_clicked(clone!(@weak dialog,@weak app,@weak error => move |_| {
                 let mut profiles = app.agents.borrow().clone();
                 let agent = profiles.remove(i);
-                if App::confirm_for(&dialog, &format!("Remove {} and its saved ryn secrets? CLI logins, chats and running sessions will stay intact.",agent.name),"Remove") {
+                if crate::dialogs::confirm(&dialog, &format!("Remove {} and its saved ryn secrets? CLI logins, chats and running sessions will stay intact.",agent.name),"Remove") {
                     app.save_profiles(profiles,vec![],&error);
                 }
             }));

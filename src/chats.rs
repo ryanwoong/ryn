@@ -1,3 +1,4 @@
+mod commands;
 use crate::{
     App, highlight,
     history::{self, History, Message},
@@ -8,6 +9,7 @@ use crate::{
     view::{button, clipped, label, styled},
     workspace::{MAIN, Result, Workspace},
 };
+use commands::Picker;
 use gtk::{
     Orientation::{Horizontal, Vertical},
     glib::{self, clone},
@@ -24,12 +26,14 @@ pub struct Chat {
     pub delegated: bool,
     pub row: gtk::Box,
     pub page: gtk::Box,
+    profile: gtk::Button,
     status: gtk::Label,
     title: gtk::Label,
     transcript: gtk::TextView,
     older: gtk::Button,
     first: std::cell::Cell<i64>,
 
+    picker: Picker,
     entry: gtk::TextView,
     send: gtk::Button,
     cancel: gtk::Button,
@@ -67,10 +71,26 @@ impl Chat {
     }
     fn lock(&self, busy: bool) {
         self.active.set(busy);
+        if self.id == MAIN {
+            self.profile.set_sensitive(!busy);
+        }
         self.cancel.set_sensitive(busy);
         self.cancel.set_visible(busy);
         self.send.set_visible(!busy);
         self.show_status(if busy { "Working…" } else { "Ready" });
+    }
+    fn draft(&self) -> glib::GString {
+        let buffer = self.entry.buffer().unwrap();
+        buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), false)
+            .unwrap_or_default()
+    }
+    pub fn copy_draft_from(&self, previous: &Chat) {
+        let buffer = self.entry.buffer().unwrap();
+        buffer.set_text(&previous.draft());
+        buffer.place_cursor(
+            &buffer.iter_at_offset(previous.entry.buffer().unwrap().cursor_position()),
+        );
     }
     fn append(&self, text: &str) {
         let buf = self.transcript.buffer().unwrap();
@@ -124,7 +144,10 @@ fn composer(agent: &Agent) -> (gtk::Box, gtk::TextView, gtk::Button, gtk::Button
     entry.style_context().add_class("prompt");
     let input = gtk::Overlay::new();
     input.add(&scroll);
-    let placeholder = label(&format!("Message {}…", agent.name), "chat-placeholder");
+    let placeholder = label(
+        &format!("Message {}…   / for commands", agent.name),
+        "chat-placeholder",
+    );
     placeholder.set_valign(gtk::Align::Start);
     placeholder.set_ellipsize(gtk::pango::EllipsizeMode::End);
     placeholder.set_margin_top(entry.top_margin());
@@ -206,7 +229,7 @@ impl App {
         };
         let agent = workspace.resolve(&self.agents.borrow(), None, "", "");
         if let Ok(agent) = agent
-            && agent.kind != Profile::Custom
+            && agent.kind.supports_chat()
         {
             match self.managed(MAIN, None, agent, false) {
                 Ok(c) => self.focus_chat(&c),
@@ -230,10 +253,49 @@ impl App {
     }
 
     pub fn has_managed_profile(&self) -> bool {
-        self.agents
+        self.agents.borrow().iter().any(|a| a.kind.supports_chat())
+    }
+
+    pub fn profile_menu(self: &Rc<Self>, button: &gtk::Button, current: Option<&str>) {
+        let menu = crate::dialogs::Choices::new(button);
+        let mut active = None;
+        let app = self;
+        for agent in self
+            .agents
             .borrow()
             .iter()
-            .any(|a| a.kind != Profile::Custom)
+            .filter(|a| a.kind.supports_chat())
+        {
+            let selected = current == Some(agent.id.as_str());
+            let item = menu.add_profile(agent, selected);
+            if selected {
+                active = Some(item);
+            } else {
+                let id = agent.id.clone();
+                item.connect_clicked(clone!(@weak app => move |_| {
+                    if let Err(e) = app.switch_profile(&id) {
+                        app.error(&e);
+                    }
+                }));
+            }
+        }
+        menu.add(Icon::Settings, "Manage profiles…")
+            .connect_clicked(clone!(@weak app => move |_| app.open_settings(true)));
+        menu.open();
+        if let Some(item) = active {
+            item.grab_focus();
+        }
+    }
+
+    fn switch_profile(self: &Rc<Self>, id: &str) -> Result<()> {
+        let mut workspace = Workspace::load(&self.config)?;
+        workspace.profile = id.into();
+        workspace.model.clear();
+        self.save_work(&workspace)?;
+        if self.ui.main_setup.is_child_visible() {
+            self.open_main();
+        }
+        Ok(())
     }
 
     pub fn focus_chat(&self, c: &Chat) {
@@ -255,12 +317,11 @@ impl App {
     }
     fn task_menu(self: &Rc<Self>, button: &gtk::Button) -> Result<()> {
         let db = History::open(&self.data)?;
-        let menu = gtk::Menu::new();
+        let menu = crate::dialogs::Choices::new(button);
         let tasks = self.visible_tasks(&db, &Workspace::load(&self.config)?)?;
         if tasks.is_empty() {
-            let empty = gtk::MenuItem::with_label("No assigned work yet");
+            let empty = menu.add(Icon::Tasks, "No assigned work yet");
             empty.set_sensitive(false);
-            menu.append(&empty);
         }
         for r in tasks {
             let title = format!(
@@ -270,21 +331,14 @@ impl App {
                 r[3],
                 crate::memory::clip(&r[4].replace('\n', " "), 48)
             );
-            let item = gtk::MenuItem::with_label(&title);
+            let item = menu.add(Icon::Tasks, &title);
             let app = self;
-            item.connect_activate(clone!(@weak app => move |_| match app.restore(&r[0]) {
+            item.connect_clicked(clone!(@weak app => move |_| match app.restore(&r[0]) {
                 Ok(chat) => app.focus_chat(&chat),
                 Err(e) => app.error(&e),
             }));
-            menu.append(&item);
         }
-        menu.show_all();
-        menu.popup_at_widget(
-            button,
-            gtk::gdk::Gravity::SouthWest,
-            gtk::gdk::Gravity::NorthWest,
-            None,
-        );
+        menu.open();
         Ok(())
     }
     pub fn managed(
@@ -294,7 +348,7 @@ impl App {
         agent: Agent,
         delegated: bool,
     ) -> Result<Rc<Chat>> {
-        if matches!(agent.kind, Profile::Shell | Profile::Custom) {
+        if !agent.kind.supports_chat() {
             return Err("Choose Codex, Claude or Ryn Native for a managed chat.".into());
         }
         let previous = self.chats.borrow().get(id).cloned();
@@ -351,6 +405,8 @@ impl App {
         transcript.set_cursor_visible(false);
         page.pack_start(&scroll, true, true, 0);
         let (composer, entry, send, cancel) = composer(&agent);
+        let picker = Picker::new();
+        page.add(&picker.scroll);
         page.add(&composer);
         let row = styled(gtk::Box::new(Horizontal, 0), "session");
         let info = gtk::Box::new(Vertical, 3);
@@ -368,11 +424,13 @@ impl App {
             delegated,
             row,
             page,
+            profile,
             status,
             title,
             transcript,
             older: older.clone(),
             first: Default::default(),
+            picker,
             entry,
             send,
             cancel,
@@ -387,7 +445,15 @@ impl App {
                 app.error(&e)
             }
         }));
-        profile.connect_clicked(clone!(@weak app => move |_| app.open_settings(false)));
+        if id == MAIN {
+            c.profile
+                .connect_clicked(clone!(@weak app, @weak c => move |button| {
+                    app.profile_menu(button, Some(&c.agent.id));
+                }));
+        } else {
+            c.profile
+                .connect_clicked(clone!(@weak app => move |_| app.open_settings(false)));
+        }
         open.connect_clicked(clone!(@weak app,@weak c=>move |_|app.focus_chat(&c)));
         close.connect_clicked(clone!(@weak app, @weak c => move |_| {
             if c.busy() {
@@ -396,17 +462,15 @@ impl App {
             }
             app.dismiss_chat(&c);
         }));
+        Picker::connect(app, &c);
         c.send
             .connect_clicked(clone!(@weak app, @weak c => move |_| {
-                let buffer = c.entry.buffer().unwrap();
-                let text = buffer
-                    .text(&buffer.start_iter(), &buffer.end_iter(), false)
-                    .unwrap_or_default();
+                let text = c.draft();
                 if text.trim().is_empty() {
                     return;
                 }
-                match app.ask(&c, text.to_string()) {
-                    Ok(()) => buffer.set_text(""),
+                match c.picker.submit(&app,&c, text.to_string()) {
+                    Ok(()) => c.entry.buffer().unwrap().set_text(""),
                     Err(e) => app.error(&e),
                 }
             }));
@@ -465,10 +529,21 @@ impl App {
         )?;
         self.managed(id, Some(path), a, binding[3] == "1")
     }
-    pub fn ask(self: &Rc<Self>, c: &Rc<Chat>, message: String) -> Result<()> {
-        self.turn(c, message, false)
+    pub fn ask(
+        self: &Rc<Self>,
+        c: &Rc<Chat>,
+        message: String,
+        command: Option<crate::skills::Request>,
+    ) -> Result<()> {
+        self.turn(c, message, false, command)
     }
-    fn turn(self: &Rc<Self>, c: &Rc<Chat>, message: String, reporting: bool) -> Result<()> {
+    fn turn(
+        self: &Rc<Self>,
+        c: &Rc<Chat>,
+        message: String,
+        reporting: bool,
+        command: Option<crate::skills::Request>,
+    ) -> Result<()> {
         if c.busy() {
             return Err("A turn is already running.".into());
         }
@@ -495,7 +570,7 @@ impl App {
             if visible {
                 self.focus_chat(&chat);
             }
-            return self.turn(&chat, message, reporting);
+            return self.turn(&chat, message, reporting, command);
         }
         if agent.kind == Profile::Native && !w.providers.contains_key(&agent.options.provider) {
             return Err("Check the native profile’s provider.".into());
@@ -549,12 +624,6 @@ impl App {
                 .insert("external".into(), crate::workspace::Policy::Deny);
             tools.retain(|t| matches!(t["name"].as_str(), Some("ryn_chats" | "ryn_read_chat")));
         }
-        let input = if extra.is_empty() {
-            message.clone()
-        } else {
-            format!("{extra}\n\nCurrent request\n{message}")
-        };
-
         let record = history::Chat {
             id: c.id.clone(),
             folder: c.scope(),
@@ -579,12 +648,15 @@ impl App {
         Turn {
             agent,
             workspace: w,
+            config: self.config.clone(),
             folder,
             main,
             instructions,
             history,
             remote,
-            message: input,
+            message,
+            context: extra,
+            command,
             tools,
             events: Events(send),
         }
@@ -605,11 +677,14 @@ impl App {
                         }
                         let _ = tx.send(app.authorize(&c, &msg));
                     }
-                    Event::Call(name, args, tx) => {
+                    Event::Call(name, args, mut tx) => {
                         if tx.is_closed() || c.running.borrow().is_none() {
                             continue;
                         }
-                        let _ = tx.send(app.execute_tool(&c, &name, &args));
+                        tokio::select! {
+                            _=tx.closed()=>(),
+                            result=app.execute_tool(&c,&name,&args)=>{let _=tx.send(result);}
+                        }
                     }
                     Event::Done(out) => {
                         result = out;
@@ -627,7 +702,7 @@ impl App {
                 }
                 if !c.pending.borrow().is_empty() {
                     let msg = c.pending.take().join("\n");
-                    if let Err(e) = app.turn(&c, msg, true) {
+                    if let Err(e) = app.turn(&c, msg, true, None) {
                         c.show_status(&e)
                     }
                 }
@@ -711,7 +786,7 @@ impl App {
                     if parent.busy() {
                         parent.pending.borrow_mut().push(notice)
                     } else {
-                        self.turn(&parent, notice, true)?
+                        self.turn(&parent, notice, true, None)?
                     }
                 }
             }

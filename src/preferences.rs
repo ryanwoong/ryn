@@ -1,5 +1,6 @@
 mod bridge;
 mod records;
+mod skills;
 pub use bridge::BridgePanel;
 
 use crate::{
@@ -136,7 +137,7 @@ fn profiles(app: &App) -> Vec<(String, String)> {
             app.agents
                 .borrow()
                 .iter()
-                .filter(|a| a.kind != Profile::Custom)
+                .filter(|a| a.kind.supports_chat())
                 .map(|a| (a.id.clone(), a.name.clone())),
         )
         .collect()
@@ -237,7 +238,7 @@ pub struct ProfileFields {
     servers: Rc<std::cell::RefCell<BTreeMap<String, CheckButton>>>,
 }
 impl ProfileFields {
-    pub fn new(app: &Rc<App>, dialog: &gtk::Dialog, a: &Agent) -> Self {
+    pub fn new(app: &Rc<App>, dialog: &gtk::Window, a: &Agent) -> Self {
         let o = &a.options;
         let w = Workspace::load(&app.config).unwrap_or_default();
         let page = Box::new(Vertical, 12);
@@ -411,6 +412,7 @@ pub enum Section {
     Projects,
     Instructions,
     Memory,
+    Skills,
     Context,
     Profiles,
     Providers,
@@ -425,6 +427,7 @@ impl Section {
             Orchestrator => ("Orchestrator", Icon::Agents),
             Projects => ("Projects", Icon::Folder),
             Instructions => ("Instructions", Icon::Edit),
+            Skills => ("Skills", Icon::Shell),
             Memory => ("Memory", Icon::History),
             Context => ("Context", Icon::Settings),
             Profiles => ("Agent profiles", Icon::Agents),
@@ -589,6 +592,7 @@ impl App {
                 Providers | Servers | Memory => self.records(&header, &form, section, &w, target),
                 Projects => self.project_form(&header, &form, w, target),
                 Instructions => self.instructions_form(&header, &form, w),
+                Skills => self.skills_form(&header, &form),
                 Context => self.context_form(&header, &form, w),
                 Usage => self.usage_form(&form)?,
             };
@@ -599,7 +603,7 @@ impl App {
         }
         page.show_all();
     }
-    fn save_work(self: &Rc<Self>, w: &Workspace) -> Result<()> {
+    pub(crate) fn save_work(self: &Rc<Self>, w: &Workspace) -> Result<()> {
         let old = Workspace::load(&self.config)?;
         let previous = self.chats.borrow().get(MAIN).cloned();
         if let Some(ref c) = previous
@@ -617,7 +621,10 @@ impl App {
             let visible = self.ui.pages.visible_child().as_ref() == Some(c.page.upcast_ref());
             self.dismiss_chat(&c);
             if visible {
-                self.open_main()
+                self.open_main();
+                if let Some(next) = self.chats.borrow().get(MAIN) {
+                    next.copy_draft_from(&c);
+                }
             }
         }
         Ok(())
