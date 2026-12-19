@@ -670,7 +670,7 @@ impl App {
         let state = gtk::Box::new(Horizontal, 0);
         state.add(&pending);
         state.add(&dot);
-        let (row, open, close) = view::session_row(&profile, &title, &state);
+        let (row, open, close, _) = view::session_row(profile.kind, &title, &state);
         self.ui.landing.add_session(&folder, &row);
         let app = self;
         open.connect_clicked(clone!(@weak app => move |_|app.show_session(id)));

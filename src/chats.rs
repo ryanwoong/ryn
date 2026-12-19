@@ -24,11 +24,14 @@ use tokio::sync::oneshot;
 pub struct Chat {
     pub id: String,
     pub folder: Option<PathBuf>,
-    pub agent: Agent,
+    agent: RefCell<Agent>,
     pub delegated: bool,
     pub row: gtk::Box,
     pub page: gtk::Box,
     profile: gtk::Button,
+    profile_name: gtk::Label,
+    sidebar_name: gtk::Label,
+    placeholder: gtk::Label,
     selector: Rc<Selector>,
     status: gtk::Label,
     sidebar_status: gtk::Label,
@@ -46,7 +49,7 @@ pub struct Chat {
 }
 impl Chat {
     pub fn selected_agent(&self) -> Agent {
-        self.selector.apply(self.agent.clone())
+        self.selector.apply(self.agent.borrow().clone())
     }
     pub fn busy(&self) -> bool {
         self.active.get()
@@ -66,6 +69,18 @@ impl Chat {
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| MAIN.into())
+    }
+    fn update_profile_name(&self) {
+        let name = &self.agent.borrow().name;
+        self.profile_name.set_text(name);
+        self.sidebar_name.set_text(name);
+        self.placeholder
+            .set_text(&format!("Message {name}…   / for commands"));
+        let details = format!("Change profile · {name}");
+        self.profile.set_tooltip_text(Some(&details));
+        if let Some(accessible) = self.profile.accessible() {
+            accessible.set_name(&details);
+        }
     }
     fn show_status(&self, text: &str) {
         let text = text.replace('\0', "�");
@@ -122,7 +137,12 @@ impl Chat {
         Ok(())
     }
 }
-fn chat_button(class: &str, title: &str, glyph: gtk::DrawingArea, chevron: bool) -> gtk::Button {
+fn chat_button(
+    class: &str,
+    title: &str,
+    glyph: gtk::DrawingArea,
+    chevron: bool,
+) -> (gtk::Button, gtk::Label) {
     let row = gtk::Box::new(Horizontal, 7);
     row.set_halign(gtk::Align::Center);
     row.add(&glyph);
@@ -138,11 +158,11 @@ fn chat_button(class: &str, title: &str, glyph: gtk::DrawingArea, chevron: bool)
         accessible.set_name(title);
     }
     row.show_all();
-    button
+    (button, caption)
 }
 
 fn composer(
-    agent: &Agent,
+    placeholder: &gtk::Label,
     profile: &gtk::Button,
     selector: &Selector,
 ) -> (gtk::Box, gtk::TextView, gtk::Button, gtk::Button) {
@@ -151,23 +171,19 @@ fn composer(
     entry.style_context().add_class("prompt");
     let input = gtk::Overlay::new();
     input.add(&scroll);
-    let placeholder = label(
-        &format!("Message {}…   / for commands", agent.name),
-        "chat-placeholder",
-    );
     placeholder.set_valign(gtk::Align::Start);
     placeholder.set_ellipsize(gtk::pango::EllipsizeMode::End);
     placeholder.set_margin_top(entry.top_margin());
     placeholder.set_margin_start(entry.left_margin());
     placeholder.set_margin_end(entry.right_margin());
-    input.add_overlay(&placeholder);
-    input.set_overlay_pass_through(&placeholder, true);
+    input.add_overlay(placeholder);
+    input.set_overlay_pass_through(placeholder, true);
     frame.add(&input);
     let actions = styled(gtk::Box::new(Horizontal, 2), "chat-footer");
     actions.add(profile);
     actions.add(&selector.row);
-    let send = chat_button("start", "Send", icon(Icon::Send, 16), false);
-    let cancel = chat_button("chat-stop", "Stop", icon(Icon::Stop, 16), false);
+    let (send, _) = chat_button("start", "Send", icon(Icon::Send, 16), false);
+    let (cancel, _) = chat_button("chat-stop", "Stop", icon(Icon::Stop, 16), false);
     send.set_tooltip_text(Some("Enter to send · Shift + Enter for a new line"));
     for button in [&send, &cancel] {
         button.set_no_show_all(true);
@@ -261,7 +277,7 @@ impl App {
             if !allowed.is_empty() && !allowed.contains(&agent.id) {
                 continue;
             }
-            let selected = current.is_some_and(|c| c.agent.id == agent.id);
+            let selected = current.is_some_and(|c| c.agent.borrow().id == agent.id);
             let item = menu.add_profile(agent, selected);
             if selected {
                 active = Some(item);
@@ -313,6 +329,25 @@ impl App {
         Ok(())
     }
 
+    pub fn refresh_chat_names(&self, profiles: &[Agent]) {
+        let visible = self.ui.pages.visible_child();
+        for chat in self.chats.borrow().values() {
+            let mut agent = chat.agent.borrow_mut();
+            let Some(profile) = profiles.iter().find(|a| a.id == agent.id) else {
+                continue;
+            };
+            if agent.name == profile.name {
+                continue;
+            }
+            agent.name.clone_from(&profile.name);
+            drop(agent);
+            chat.update_profile_name();
+            if chat.folder.is_some() && visible.as_ref() == Some(chat.page.upcast_ref()) {
+                self.ui.page_title.set_text(&chat.sidebar_name.text());
+            }
+        }
+    }
+
     pub fn focus_chat(&self, c: &Chat) {
         if c.id == MAIN {
             self.ui.window.set_urgency_hint(false);
@@ -321,11 +356,11 @@ impl App {
         self.update_navigation(None);
         highlight(&self.ui.orchestrator, c.folder.is_none());
         highlight(&c.row, true);
-        self.ui.page_title.set_text(if c.folder.is_some() {
-            &c.agent.name
+        if c.folder.is_some() {
+            self.ui.page_title.set_text(&c.sidebar_name.text());
         } else {
-            "Orchestrator"
-        });
+            self.ui.page_title.set_text("Orchestrator");
+        }
         self.ui.pages.set_visible_child(&c.page);
         c.entry.grab_focus();
     }
@@ -378,22 +413,12 @@ impl App {
             page.style_context().add_class("project-chat");
         }
         let top = styled(gtk::Box::new(Horizontal, 8), "chat-toolbar");
-        let profile = chat_button(
-            "chat-choice",
-            &agent.name,
-            icons::agent(agent.kind, 15),
-            true,
-        );
-        let details = format!("Change profile · {}", agent.name);
-        profile.set_tooltip_text(Some(&details));
-        if let Some(accessible) = profile.accessible() {
-            accessible.set_name(&details);
-        }
-
+        let (profile, profile_name) =
+            chat_button("chat-choice", "", icons::agent(agent.kind, 15), true);
         let status = clipped("", "muted");
         status.set_margin_start(4);
         top.pack_start(&status, true, true, 0);
-        let older = chat_button(
+        let (older, _) = chat_button(
             "chat-control",
             "Load earlier",
             icon(Icon::History, 16),
@@ -402,7 +427,7 @@ impl App {
         older.set_no_show_all(true);
         top.add(&older);
         if id == MAIN {
-            let tasks = chat_button("chat-control", "Tasks", icon(Icon::Tasks, 17), true);
+            let (tasks, _) = chat_button("chat-control", "Tasks", icon(Icon::Tasks, 17), true);
             let app = self;
             tasks.connect_clicked(
                 clone!(@weak app=>move |b|if let Err(e)=app.task_menu(b){app.error(&e)}),
@@ -417,22 +442,27 @@ impl App {
         transcript.set_cursor_visible(false);
         page.pack_start(&scroll, true, true, 0);
         let selector = Selector::new(&agent);
-        let (composer, entry, send, cancel) = composer(&agent, &profile, &selector);
+        let placeholder = label("", "chat-placeholder");
+        let (composer, entry, send, cancel) = composer(&placeholder, &profile, &selector);
         let picker = Picker::new();
         page.add(&picker.scroll);
         page.add(&composer);
         let sidebar_status = label("", "session-status");
         sidebar_status.set_max_width_chars(9);
         sidebar_status.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        let (row, open, close) = crate::view::session_row(&agent, &agent.name, &sidebar_status);
+        let (row, open, close, sidebar_name) =
+            crate::view::session_row(agent.kind, "", &sidebar_status);
         let c = Rc::new(Chat {
             id: id.into(),
             folder,
-            agent,
+            agent: RefCell::new(agent),
             delegated,
             row,
             page,
             profile,
+            profile_name,
+            sidebar_name,
+            placeholder,
             selector,
             status,
             sidebar_status,
@@ -447,6 +477,7 @@ impl App {
             running: Default::default(),
             pending: Default::default(),
         });
+        c.update_profile_name();
         c.render(&db, i64::MAX)?;
         let app = self;
         older.connect_clicked(clone!(@weak app, @weak c => move |_| {
@@ -504,7 +535,11 @@ impl App {
             Err(e) => return self.error(&format!("Could not check the saved conversation ({e})")),
         };
         let draft = !c.draft().is_empty();
-        let title = format!("Close {} in {}?", c.agent.name, crate::folder_name(folder));
+        let title = format!(
+            "Close {} in {}?",
+            c.sidebar_name.text(),
+            crate::folder_name(folder)
+        );
         if saved {
             let warning = if draft {
                 " Your unsent draft will be lost."
@@ -595,7 +630,7 @@ impl App {
             c.selector.apply(w.resolve(
                 &self.agents.borrow(),
                 c.folder.as_deref(),
-                &c.agent.id,
+                &c.agent.borrow().id,
                 "",
             )?)
         };
@@ -785,14 +820,15 @@ impl App {
             "UPDATE ryn_runs SET remote=?,state=? WHERE chat=?",
             &[&record.native_id, state, &c.id],
         )?;
+        let agent = c.selected_agent();
         db.0.query(
             "INSERT INTO run_usage(chat,profile,model,tokens,turns) VALUES(?,?,?,?,1)
              ON CONFLICT(chat,profile,model) DO UPDATE SET tokens=tokens+excluded.tokens,turns=turns+1",
-            &[&c.id,&c.agent.name,&c.selected_agent().options.model,&tokens.to_string()],
+            &[&c.id,&agent.name,&agent.options.model,&tokens.to_string()],
         )?;
         db.0.query(
             "UPDATE chats SET provider_session_id=?,profile=? WHERE id=?",
-            &[&record.native_id, &c.agent.name, &c.id],
+            &[&record.native_id, &agent.name, &c.id],
         )?;
         c.render(&db, i64::MAX)?;
         if let Err(e) = &result {
@@ -807,7 +843,7 @@ impl App {
             {
                 return Ok(());
             }
-            let msg = format!("{} · {} · {state} · {}", c.agent.name, c.scope(), c.id);
+            let msg = format!("{} · {} · {state} · {}", agent.name, c.scope(), c.id);
             if w.notify {
                 self.ui.orchestrator.set_tooltip_text(Some(&msg));
                 self.ui.window.set_urgency_hint(true)
@@ -817,7 +853,7 @@ impl App {
                 parent.show_status(&msg);
                 if w.follow_up
                     && result.is_ok()
-                    && tools::policy(&w, &parent.agent, true, "chats")
+                    && tools::policy(&w, &parent.agent.borrow(), true, "chats")
                         == crate::workspace::Policy::Allow
                 {
                     let notice = format!(

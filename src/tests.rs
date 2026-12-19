@@ -1040,6 +1040,37 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     assert_eq!(next.folder, direct.folder);
     assert_eq!(next.selected_agent().options.model, "main");
     app.focus_chat(&direct);
+    let profile = labeled_button(&composer, "Ryn Native").unwrap();
+    profile.emit_clicked();
+    let menu = gtk::grab_get_current().unwrap();
+    assert!(click_label(&menu, "Manage profiles…"));
+    wait_for(|| !menu.is_mapped());
+    app.edit_agent(Some(0));
+    let editor = record_editor("Edit profile");
+    let name = find_widget::<gtk::Entry>(editor.upcast_ref()).unwrap();
+    assert_eq!(name.text(), "Ryn Native");
+    name.set_text("ryn local");
+    wait_for(|| {
+        labeled_combo(editor.upcast_ref(), "Model")
+            .unwrap()
+            .is_sensitive()
+    });
+    assert!(click_label(editor.upcast_ref(), "Save changes"));
+    wait_for(|| !editor.is_visible());
+    app.close_settings();
+    assert!(has_label(profile.upcast_ref(), "ryn local"));
+    assert_eq!(
+        profile.tooltip_text().as_deref(),
+        Some("Change profile · ryn local")
+    );
+    assert_eq!(app.ui.page_title.text(), "ryn local");
+    assert!(has_label(direct.row.upcast_ref(), "ryn local"));
+    assert!(has_label(next.page.upcast_ref(), "ryn local"));
+    assert_eq!(direct.selected_agent().name, "ryn local");
+    app.focus_chat(&next);
+    app.focus_chat(&direct);
+    assert_eq!(app.ui.page_title.text(), "ryn local");
+    assert_eq!(direct.selected_agent().options.model, "worker");
     let group = session_group(&direct.row);
     link.emit_clicked();
     assert!(!group.reveals_child());
@@ -1311,13 +1342,13 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     app.focus_chat(&restored);
     choose(
         restored.page.upcast_ref(),
-        &restored.agent.name,
+        &restored.selected_agent().name,
         &other.name,
         "Project defaults…",
     );
     let changed = app.restore(&worker.id).unwrap();
-    assert_eq!(changed.agent, other);
-    assert_eq!(changed.agent.options.reasoning, "");
+    assert_eq!(changed.selected_agent(), other);
+    assert_eq!(changed.selected_agent().options.reasoning, "");
     app.dismiss_chat(&changed);
     app.focus_chat(&parent);
     app.open_settings(false);
@@ -1341,7 +1372,10 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     assert_ne!(app.chats.borrow()[MAIN].page, parent.page);
     let parent = app.chats.borrow()[MAIN].clone();
     let profile = find_widget::<gtk::Button>(parent.page.children().last().unwrap()).unwrap();
-    assert!(has_label(profile.upcast_ref(), &parent.agent.name));
+    assert!(has_label(
+        profile.upcast_ref(),
+        &parent.selected_agent().name
+    ));
     app.ask(&parent, "Continue".into(), None).unwrap();
     assert!(!profile.is_sensitive());
     wait_for(|| !parent.busy());
@@ -1359,7 +1393,7 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     draft(&parent).set_text("Unsent draft");
     profile.emit_clicked();
     let menu = gtk::grab_get_current().unwrap();
-    assert!(click_label(&menu, &parent.agent.name));
+    assert!(click_label(&menu, &parent.selected_agent().name));
     wait_for(|| !menu.is_mapped());
     assert_eq!(Workspace::load(&app.config).unwrap().model, "switched");
     profile.emit_clicked();
@@ -1371,11 +1405,11 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     let switched = app.chats.borrow()[MAIN].clone();
     assert!(switched.page.is_child_visible());
     assert!(!app.ui.settings.modal.is_open());
-    assert_eq!(switched.agent, other);
+    assert_eq!(switched.selected_agent(), other);
     let saved = Workspace::load(&app.config).unwrap();
     assert_eq!(saved.profile, other.id);
     assert!(saved.model.is_empty());
-    assert_eq!(saved.projects[folder].profile, parent.agent.id);
+    assert_eq!(saved.projects[folder].profile, parent.selected_agent().id);
     let buffer = draft(&switched);
     assert_eq!(
         buffer
@@ -1401,7 +1435,15 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     assert!(click_label(&menu, "Manage profiles…"));
     assert!(app.ui.settings.modal.is_open());
     assert_eq!(app.ui.settings.tabs.current_page(), Some(1));
+    let mut profiles = Agent::load(&app.config).unwrap();
+    profiles[1].name = "Renamed Claude".into();
+    Agent::save(&app.config, &profiles).unwrap();
+    app.refresh_profiles();
     app.close_settings();
+    assert!(has_label(switched.page.upcast_ref(), "Renamed Claude"));
+    assert_eq!(app.ui.page_title.text(), "Orchestrator");
+    app.open_main();
+    assert_eq!(draft(&app.chats.borrow()[MAIN]), buffer);
 }
 
 fn native_server(server: std::net::TcpListener, path: PathBuf) -> thread::JoinHandle<()> {

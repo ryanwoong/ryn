@@ -188,6 +188,7 @@ impl App {
         } else {
             None
         };
+        self.refresh_chat_names(&profiles);
         self.agents.replace(profiles);
         for (index, agent) in self.agents.borrow().iter().enumerate() {
             let row = transitions::row(&self.profile_row(index, agent));

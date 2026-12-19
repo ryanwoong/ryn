@@ -98,7 +98,7 @@ impl Picker {
         let text = buf
             .text(&buf.start_iter(), &buf.end_iter(), false)
             .unwrap_or_default();
-        let query = skills::prefix(&text, c.agent.kind);
+        let query = skills::prefix(&text, c.agent.borrow().kind);
         if p.selected.borrow().as_ref().is_some_and(|s| {
             query.and_then(|q| q.split(char::is_whitespace).next()) != Some(&s.name)
         }) {
@@ -182,7 +182,11 @@ impl Picker {
         }
     }
     pub fn submit(&self, app: &Rc<App>, c: &Rc<Chat>, message: String) -> Result<()> {
-        let request = Request::parse(&message, c.agent.kind, self.selected.borrow().as_ref());
+        let request = Request::parse(
+            &message,
+            c.agent.borrow().kind,
+            self.selected.borrow().as_ref(),
+        );
         if let Some(req) = &request
             && let Some((_, _, section)) = LOCAL.iter().find(|(name, _, _)| *name == req.name)
         {

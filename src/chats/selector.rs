@@ -164,9 +164,9 @@ impl Selector {
                 }),
             );
         }
-        if chat.agent.kind == Profile::Native
-            || (chat.agent.custom.is_none()
-                && matches!(chat.agent.kind, Profile::Codex | Profile::Claude))
+        let agent = chat.agent.borrow();
+        if agent.kind == Profile::Native
+            || (agent.custom.is_none() && matches!(agent.kind, Profile::Codex | Profile::Claude))
         {
             self.row
                 .connect_map(clone!(@weak app, @weak selector, @weak chat => move |_| {
@@ -439,13 +439,14 @@ impl Chat {
         if self.busy() {
             return Err("Stop the current turn first.".into());
         }
+        let agent = self.agent.borrow();
         if self.id == MAIN {
             let mut w = Workspace::load(&app.config)?;
             let profile = w.resolve(&app.agents.borrow(), None, "", "")?;
-            if profile.id != self.agent.id {
+            if profile.id != agent.id {
                 return Err("Reopen the orchestrator to use the new profile.".into());
             }
-            let base = w.resolve(&app.agents.borrow(), None, &self.agent.id, "")?;
+            let base = w.resolve(&app.agents.borrow(), None, &agent.id, "")?;
             if base.options.model == selection.model {
                 w.model.clear();
             } else {
@@ -457,7 +458,7 @@ impl Chat {
         } else {
             History::open(&app.data)?.select_model(
                 &self.id,
-                &self.agent.id,
+                &agent.id,
                 &selection.model,
                 &selection.effort,
             )?;

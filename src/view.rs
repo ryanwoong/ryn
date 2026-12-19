@@ -2,7 +2,7 @@ use crate::{
     icons::{Icon::*, *},
     landing::Landing,
     modal::dialog_layer,
-    profile::Agent,
+    profile::Profile,
     settings::Settings,
     theme::Theme,
     transitions,
@@ -91,24 +91,29 @@ pub fn sidebar_row(class: &str, primary: &Button, secondary: &Button) -> Box {
 }
 
 pub fn session_row(
-    profile: &Agent,
+    kind: Profile,
     title: &str,
     status: &impl IsA<gtk::Widget>,
-) -> (Box, Button, Button) {
+) -> (Box, Button, Button, Label) {
     let content = Box::new(Horizontal, 7);
-    content.add(&agent(profile.kind, 15));
-    content.pack_start(&clipped(title, "session-name"), true, true, 0);
+    content.add(&agent(kind, 15));
+    let name = clipped("", "session-name");
+    content.pack_start(&name, true, true, 0);
     content.add(status);
     let open = button("open", &content);
     let close = button("session-close", &icon(Close, 13));
-    if let Some(accessible) = open.accessible() {
-        accessible.set_name(title);
-    }
-    if let Some(accessible) = close.accessible() {
-        accessible.set_name(&format!("Close {title}"));
-    }
+    name.connect_label_notify(glib::clone!(@weak open, @weak close => move |name| {
+        let title = name.text();
+        if let Some(accessible) = open.accessible() {
+            accessible.set_name(&title);
+        }
+        if let Some(accessible) = close.accessible() {
+            accessible.set_name(&format!("Close {title}"));
+        }
+    }));
+    name.set_text(title);
     let row = sidebar_row("session", &open, &close);
-    (row, open, close)
+    (row, open, close, name)
 }
 
 pub fn nav(shape: Icon, text: &str, shortcut: &str) -> Button {

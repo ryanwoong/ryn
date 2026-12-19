@@ -274,7 +274,7 @@ impl App {
     pub fn authorize(&self, c: &Chat, text: &str) -> bool {
         crate::dialogs::approval(
             &self.ui.window,
-            &format!("{}  ·  {}", c.agent.name, c.scope()),
+            &format!("{}  ·  {}", c.selected_agent().name, c.scope()),
             text,
         )
     }
@@ -300,7 +300,7 @@ impl App {
         action: &str,
         args: &Value,
     ) -> Result<()> {
-        let decision = skill_policy(w, &c.agent, agent, action);
+        let decision = skill_policy(w, &c.selected_agent(), agent, action);
         if decision == Policy::Deny {
             return Err("Skill permission denied.".into());
         }
@@ -322,14 +322,15 @@ impl App {
         args: &Value,
     ) -> Result<Value> {
         let w = Workspace::load(&self.config)?;
+        let owner = c.selected_agent();
         if !self.agents.borrow().iter().any(|a| {
             let mut current = a.clone();
-            current.options.model = c.agent.options.model.clone();
+            current.options.model = owner.options.model.clone();
             current
                 .options
                 .reasoning
-                .clone_from(&c.agent.options.reasoning);
-            current == c.agent
+                .clone_from(&owner.options.reasoning);
+            current == owner
         }) {
             return Err("Profile changed during this turn.".into());
         }
@@ -338,8 +339,8 @@ impl App {
             return Err("Unregistered project.".into());
         }
         let name = full.strip_prefix("ryn_").ok_or("Unknown tool")?;
-        let memory = w.memory_for(&c.agent, c.folder.as_deref());
-        let tool = catalog(&w, &c.agent, main, memory)
+        let memory = w.memory_for(&owner, c.folder.as_deref());
+        let tool = catalog(&w, &owner, main, memory)
             .into_iter()
             .find(|v| v["name"] == full)
             .ok_or("Unavailable tool.")?;
@@ -363,7 +364,7 @@ impl App {
                 return Err(format!("Missing {key}"));
             }
         }
-        let check = |action: &str| match policy(&w, &c.agent, main, action) {
+        let check = |action: &str| match policy(&w, &owner, main, action) {
             Policy::Allow => Ok(()),
             Policy::Ask if self.authorize(c, &format!("{action}\n{args:#}")) => Ok(()),
             _ => Err("Permission denied.".to_owned()),
@@ -468,7 +469,7 @@ impl App {
                     self.dismiss_chat(&chat);
                     return Err(e);
                 }
-                Ok(json!({"chat":chat.id,"profile":chat.agent.name,"state":"Working"}))
+                Ok(json!({"chat":chat.id,"profile":chat.selected_agent().name,"state":"Working"}))
             }
             "chats" => Ok(json!(self.visible_tasks(&db, &w)?)),
             "unrelated" => {
@@ -497,12 +498,13 @@ impl App {
                 }
                 let chat = self.restore(id)?;
                 if name == "send" {
-                    let (message, request) = delegation(args, chat.agent.kind)?;
+                    let target = chat.selected_agent();
+                    let (message, request) = delegation(args, target.kind)?;
                     if request.is_some() {
                         self.authorize_skills(
                             c,
                             &w,
-                            &chat.agent,
+                            &target,
                             chat.folder.as_deref().ok_or("Project required.")?,
                             name,
                             args,
