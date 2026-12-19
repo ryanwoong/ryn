@@ -18,7 +18,7 @@ use std::rc::Rc;
 pub struct AgentPanel {
     pub page: Stack,
     pub add: Button,
-    editor: glib::WeakRef<gtk::Window>,
+    editor: glib::WeakRef<Box>,
     refresh: Button,
     rows: Box,
     error: Label,
@@ -86,14 +86,14 @@ impl AgentPanel {
     pub fn cancel_edit(&self) {
         if let Some(editor) = self.editor.upgrade() {
             self.editor.set(None);
-            editor.close();
+            editor.hide();
         }
     }
 
     fn set_busy(&self, busy: bool) {
         self.page.set_sensitive(!busy);
         if let Some(editor) = self.editor.upgrade() {
-            crate::settings::Editor::set_busy(&editor, busy);
+            editor.set_sensitive(!busy);
         }
     }
 

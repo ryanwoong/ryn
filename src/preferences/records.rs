@@ -3,11 +3,10 @@ use crate::{
     view::clipped,
     workspace::{Provider, uuid},
 };
-use gtk::Window;
 
 use crate::settings::{Editor, Saved};
 
-fn record_error(dialog: &Window, message: &str) {
+fn record_error(dialog: &Box, message: &str) {
     crate::dialogs::error(dialog, message)
 }
 
@@ -234,14 +233,11 @@ impl App {
         };
         match result {
             Ok(()) => editor.dialog.show_all(),
-            Err(e) => {
-                editor.dialog.close();
-                self.error(&e);
-            }
+            Err(e) => self.error(&e),
         }
     }
 
-    pub(super) fn add_profile_provider(self: &Rc<Self>, parent: &Window, choices: &ComboBoxText) {
+    pub(super) fn add_profile_provider(self: &Rc<Self>, parent: &Box, choices: &ComboBoxText) {
         let w = match Workspace::load(&self.config) {
             Ok(w) => w,
             Err(e) => return record_error(parent, &e),
@@ -376,7 +372,7 @@ impl App {
     }
     fn update_wallet(
         self: &Rc<Self>,
-        dialog: &Window,
+        dialog: &Box,
         saved: Saved,
         w: Workspace,
         old: String,
@@ -385,13 +381,13 @@ impl App {
     ) {
         let dialog = dialog.clone();
         let config = self.config.clone();
-        Editor::set_busy(&dialog, true);
+        dialog.set_sensitive(false);
         glib::MainContext::default().spawn_local(async move {
             let result = gtk::gio::spawn_blocking(move || {
                 crate::credentials::save_provider(&config, &w, &new, &key, &old)
             })
             .await;
-            Editor::set_busy(&dialog, false);
+            dialog.set_sensitive(true);
             match result {
                 Ok(Ok(_)) => saved.finish(&dialog),
                 Ok(Err(e)) => record_error(&dialog, &e),
@@ -401,7 +397,7 @@ impl App {
     }
     pub(super) fn add_profile_server(
         self: &Rc<Self>,
-        parent: &Window,
+        parent: &Box,
         added: impl Fn(&str) + 'static,
     ) {
         let editor = Editor::new(parent, Icon::Shell, "Add server", "Save server");
@@ -508,7 +504,7 @@ impl App {
             scope.set_sensitive(false)
         }
         let body = text(form, "Memory", &selected[1]);
-        dialog.set_focus(Some(&body));
+        dialog.connect_show(clone!(@weak body => move |_| body.grab_focus()));
         let options = options(form);
         let pinned = toggle(&options, "Pin in context", selected[2] == "1");
         let enabled = toggle(&options, "Enabled", selected[3] == "1");

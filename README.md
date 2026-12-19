@@ -15,7 +15,7 @@ On startup, **Home** lists only projects you have added. Select **Add project** 
 
 Select a project in Home or the sidebar to open **New chat**. Use the × on a Home row to remove its saved path. Files, active sessions and agent history stay intact.
 
-Ryn uses its own themed windows for confirmations, approvals, alerts, editors and file selection. In a picker, use **Ctrl + L** to enter a path, **Ctrl + F** to filter the current folder, **Ctrl + H** to show hidden items and **Alt + ↑** to go up a directory. Double-click a folder to open it. Select a folder once to choose it, or leave the selection empty to use the current folder. Press **Esc** to cancel.
+Confirmations, approvals, alerts, editors and file pickers open inside the main window. In a picker, use **Ctrl + L** to enter a path, **Ctrl + F** to filter the current folder, **Ctrl + H** to show hidden items and **Alt + ↑** to go up a directory. Double-click a folder to open it. Select a folder once to choose it, or leave the selection empty to use the current folder. Press **Esc** to cancel.
 
 ryn starts in light mode. In **Settings → General**, choose **Light**, **Dark** or **System**. System follows the desktop color scheme through the Settings portal and falls back to the GTK theme detected at startup. The title bar button switches to an explicit light or dark preference. Open chat terminals update immediately.
 
@@ -91,7 +91,7 @@ Open **Settings → Agents → Agent profiles → Add profile** or create your f
 - Choose **Custom** under **Configuration** to change how Codex or Claude starts while keeping chat capture. For direct terminal chats, ryn adds `--no-daemon` to Codex and `--session-id <uuid>` to Claude.
 - Choose **Custom** under **Agent** for another program or wrapper. ryn launches it in a project terminal with the arguments you specify. These sessions have no chat capture. An optional config folder sets `XDG_CONFIG_HOME`.
 
-Select a project to open **New chat** options. The profile button opens the profile list. The adjacent arrow selects a one-off profile or opens project defaults. Pick the model and effort before clicking **Start chat**. Once a terminal chat starts, use the CLI’s own controls. **Open terminal** launches your local shell. Drag the window title bar, Settings header or blurred background to move the entire window. Escape or a click outside closes Settings and discards unsaved edits.
+Select a project to open **New chat** options. The profile button opens the profile list. The adjacent arrow selects a one-off profile or opens project defaults. Pick the model and effort before clicking **Start chat**. Once a terminal chat starts, use the CLI’s own controls. **Open terminal** launches your local shell. Drag the main title bar to move the window. Dialogs open centered over a blurred background and have no drag handles. Escape or a click outside closes Settings and discards unsaved edits.
 
 ### Custom configuration
 
@@ -182,4 +182,4 @@ Run `cargo test --locked -- --ignored` from a graphical desktop to exercise four
 
 The shared motion settings scale the `QUICK` (100 ms), `NORMAL` (180 ms) and `LONG` (260 ms) durations. Use `transitions::stack` for crossfades, `enter` for content changes, `busy` for pending work and `animate` for custom frame callbacks. Use `transitions::slide` to wrap a sidebar and toggle it with `set_reveal_child`. For an overlay, keep a `transitions::Fade` alongside its widget and call `show(true)` or `show(false)`. The second argument to `Fade::new` sets the upward travel in pixels for a centered widget. Pass zero for a plain fade. Both effects respect GTK’s animation preference.
 
-`modal::Modal` provides the blurred backdrop, disables the workspace and restores keyboard focus on close. It captures the background when opened and refreshes it on resize. The terminal continues to run behind the snapshot. Wrap a dialog heading with `Modal::drag_handle` to let it move the parent window. `connect_dismiss` distinguishes a backdrop click from a drag using GTK’s drag threshold.
+`modal::Modal` provides the blurred backdrop, disables the workspace and restores keyboard focus on close. It captures the background when opened and refreshes it on resize. The terminal continues to run behind the snapshot. `modal::attach_dialog` places dialogs above the workspace and blurs the content beneath them, including any open editors. `connect_dismiss` distinguishes a backdrop click from a drag using GTK’s drag threshold.

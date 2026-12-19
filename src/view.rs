@@ -1,6 +1,7 @@
 use crate::{
     icons::{Icon::*, *},
     landing::Landing,
+    modal::dialog_layer,
     profile::Agent,
     settings::Settings,
     theme::Theme,
@@ -223,8 +224,7 @@ impl View {
         bar.add(&minimize);
         bar.add(&maximize);
         bar.add(&close);
-        let header = gtk::Overlay::new();
-        header.add(&bar);
+        let header = dialog_layer(&bar);
         window.set_titlebar(Some(&header));
 
         let body = Box::new(Horizontal, 0);
@@ -313,8 +313,7 @@ impl View {
         composer.add(&selector.row);
         pages.add(&composer);
         body.pack_start(&pages, true, true, 0);
-        let workspace = gtk::Overlay::new();
-        workspace.add(&body);
+        let workspace = dialog_layer(&body);
         window.add(&workspace);
         let settings = Settings::new(&header, &workspace, data);
         Self {

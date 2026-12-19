@@ -41,7 +41,7 @@ fn columns(items: &[&dyn AsRef<gtk::Widget>]) -> Box {
     row
 }
 
-fn path_field(dialog: &gtk::Window, title: &'static str, input: &Entry, folder: bool) -> Box {
+fn path_field(dialog: &Box, title: &'static str, input: &Entry, folder: bool) -> Box {
     let row = Box::new(Horizontal, 8);
     row.pack_start(input, true, true, 0);
     let browse = action("Browse…");
@@ -204,7 +204,7 @@ impl App {
         };
         let editor = Editor::new(&self.ui.window, Icon::Agents, title, save_label);
         let dialog = editor.dialog.clone();
-        dialog.set_default_size(
+        dialog.set_size_request(
             700,
             (self.ui.window.allocated_height() - 160).clamp(360, 540),
         );

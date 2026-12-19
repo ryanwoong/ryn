@@ -950,53 +950,82 @@ window.ryn decoration {
   font-size: 14px;
   font-weight: 600;
 }
-.ryn.record-dialog {
+.ryn .record-dialog {
+  box-shadow: 0 6px 18px @ryn_shadow;
   color: @ryn_text;
   background: @ryn_canvas;
-  border-radius: 0 0 12px 12px;
-}
-.ryn.record-dialog decoration {
-  margin: 4px;
-  padding: 0;
   border-radius: 12px;
-  box-shadow: none;
   border: 1px solid @ryn_card_border;
-  background: @ryn_sidebar;
 }
-.ryn.record-dialog .workspace-header {
+.ryn .record-dialog .workspace-header {
   padding: 10px 18px;
   background: @ryn_sidebar;
   border-radius: 12px 12px 0 0;
 }
-.ryn.record-dialog .workspace-header .tool {
+.ryn .record-dialog .workspace-header .tool {
   margin: 0;
 }
-.ryn.record-dialog .actions {
+.ryn .record-dialog .actions {
   background: @ryn_sidebar;
   border-radius: 0 0 12px 12px;
   border-top: 1px solid @ryn_divider;
   padding: 14px 22px;
 }
-.ryn.record-dialog textview,
-.ryn.record-dialog textview text {
+.ryn .record-dialog textview,
+.ryn .record-dialog textview text {
   color: @ryn_text;
   background: @ryn_card;
 }
 
-.ryn.record-dialog .dialog-message {
+.ryn .record-dialog .dialog-message {
   color: @ryn_text;
   padding: 22px 24px 26px;
   font-size: 15px;
 }
-.ryn.record-dialog .actions .destructive {
+.ryn .record-dialog .actions .destructive {
   background: @ryn_danger;
   color: @ryn_canvas;
   font-weight: 600;
 }
-.ryn.record-dialog .actions .destructive:hover {
+.ryn .record-dialog .actions .destructive:hover {
   background: shade(@ryn_danger, 0.9);
 }
-.ryn.record-dialog button:disabled {
+.ryn .record-dialog.confirmation .workspace-header,
+.ryn .record-dialog.confirmation .actions {
+  background: @ryn_canvas;
+}
+.ryn .record-dialog.confirmation .workspace-header {
+  min-height: 0;
+  padding: 12px 12px 0 16px;
+  border-bottom: none;
+}
+.ryn .record-dialog.confirmation .workspace-title {
+  min-height: 26px;
+  font-size: 16px;
+  font-weight: 600;
+}
+.ryn .record-dialog.confirmation .workspace-header > .glyph {
+  color: @ryn_danger;
+}
+.ryn .record-dialog.confirmation .workspace-header .tool {
+  min-height: 26px;
+  min-width: 26px;
+}
+.ryn .record-dialog.confirmation .dialog-message {
+  padding: 4px 18px 0 46px;
+  font-size: 14px;
+  color: @ryn_subtitle;
+}
+.ryn .record-dialog.confirmation .actions {
+  padding: 14px 16px;
+  border-top: none;
+}
+.ryn .record-dialog.confirmation .actions button {
+  min-height: 28px;
+  padding: 0 12px;
+  border-radius: 7px;
+}
+.ryn .record-dialog button:disabled {
   opacity: 0.48;
 }
 .ryn .picker {
@@ -1026,7 +1055,7 @@ window.ryn decoration {
   color: @ryn_link;
   background: @ryn_selection;
 }
-.ryn.record-dialog .actions .error {
+.ryn .record-dialog .actions .error {
   color: @ryn_danger;
 }
 popover.ryn-choices {

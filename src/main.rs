@@ -197,7 +197,11 @@ impl App {
             }),
         );
         ui.window.connect_delete_event(
-            clone!(@weak app => @default-return Propagation::Proceed, move |_,_| {
+            clone!(@weak app => @default-return Propagation::Proceed, move |window,_| {
+                if let Some(dialog) = modal::active_dialog(window) {
+                    if dialog.is_sensitive() { dialog.hide(); }
+                    return Propagation::Stop;
+                }
                 let running = app.sessions.borrow().iter().any(|s| s.live.get())||app.chats.borrow().values().any(|c|c.busy());
                 if running && !app.confirm("Quit ryn and end all running sessions?","Quit ryn") {
                     return Propagation::Stop;
@@ -212,6 +216,15 @@ impl App {
         key: gdk::keys::Key,
         modifiers: gdk::ModifierType,
     ) -> Propagation {
+        if let Some(dialog) = modal::active_dialog(&self.ui.window) {
+            if key == gdk::keys::constants::Escape {
+                if dialog.is_sensitive() {
+                    dialog.hide();
+                }
+                return Propagation::Stop;
+            }
+            return Propagation::Proceed;
+        }
         let shortcut = key == gdk::keys::constants::comma
             && modifiers.contains(gdk::ModifierType::CONTROL_MASK);
         if self.ui.settings.modal.is_open() {

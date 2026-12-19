@@ -75,8 +75,10 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     assert!(app.chats.borrow().is_empty());
     app.ui.setup_profile.emit_clicked();
     let setup = record_editor("Add profile");
-    assert!(click_label(setup.upcast_ref(), "Cancel"));
+    app.key_press(gdk::keys::constants::Escape, gdk::ModifierType::empty());
     wait_for(|| !setup.is_visible());
+    assert!(app.ui.settings.modal.is_open());
+    assert!(!has_dialog_backdrop(&app.ui.window));
     app.close_settings();
     assert!(app.ui.main_setup.is_child_visible());
     app.ui.go_home.emit_clicked();
@@ -116,17 +118,17 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     assert!(click_label(editor.upcast_ref(), "Ryn Native"));
     assert!(click_label(editor.upcast_ref(), "Add provider"));
     let provider = record_editor("Add provider");
-    assert_eq!(provider.transient_for().as_ref(), Some(editor.upcast_ref()));
+    assert!(!editor.is_sensitive());
+    assert!(provider.is_sensitive());
     glib::idle_add_local_once(|| {
         let error = record_editor("Something went wrong");
-        assert_eq!(
-            error.transient_for().unwrap().title().as_deref(),
-            Some("Add provider")
-        );
+        assert!(error.is_sensitive());
         assert!(click_label(error.upcast_ref(), "Close"));
     });
     assert!(click_label(provider.upcast_ref(), "Save provider"));
     assert!(provider.is_visible());
+    assert!(provider.is_sensitive());
+    assert!(!editor.is_sensitive());
     assert!(fill(provider.upcast_ref(), "Strata", "Draft server"));
     assert!(fill(
         provider.upcast_ref(),
@@ -135,6 +137,7 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     ));
     assert!(click_label(provider.upcast_ref(), "Save provider"));
     wait_for(|| !provider.is_visible());
+    assert!(editor.is_sensitive());
     assert_eq!(name.text(), "Draft");
     let selected = find_widget::<gtk::ComboBoxText>(editor.upcast_ref()).unwrap();
     assert_eq!(selected.active_text().as_deref(), Some("Draft server"));
@@ -398,8 +401,8 @@ fn custom_panels(app: &Rc<App>) {
     assert!(!app.confirm("End this running session?", "End session"));
     glib::idle_add_local_once(|| {
         let prompt = record_editor("Review agent request");
-        assert!(has_label(&prompt.focused_widget().unwrap(), "Deny"));
-        prompt.close();
+        assert!(has_label(&dialog_focus(&prompt), "Deny"));
+        prompt.hide();
     });
     assert!(!dialogs::approval(
         &app.ui.window,
@@ -496,18 +499,42 @@ fn custom_panels(app: &Rc<App>) {
     assert!(app.project_links.borrow().is_empty());
 }
 
-fn record_editor(title: &str) -> gtk::Window {
-    let window = gtk::Window::list_toplevels()
+fn has_dialog_backdrop(window: &gtk::Window) -> bool {
+    window
+        .child()
+        .and_downcast::<gtk::Overlay>()
+        .unwrap()
+        .children()
+        .iter()
+        .any(|child| child.style_context().has_class("dialog-backdrop") && child.is_visible())
+}
+
+fn dialog_focus(dialog: &gtk::Box) -> gtk::Widget {
+    dialog
+        .toplevel()
+        .and_downcast::<gtk::Window>()
+        .unwrap()
+        .focused_widget()
+        .unwrap()
+}
+
+fn current_dialog(title: &str) -> Option<gtk::Box> {
+    gtk::Window::list_toplevels()
         .into_iter()
         .filter_map(|window| window.downcast::<gtk::Window>().ok())
-        .find(|dialog| {
-            dialog.title().as_deref() == Some(title) && dialog.is_visible() && dialog.is_modal()
-        })
-        .unwrap_or_else(|| panic!("Missing modal {title}"));
-    assert!(window.style_context().has_class("ryn"));
-    assert!(window.titlebar().is_some());
-    assert!(window.transient_for().is_some());
-    window
+        .filter_map(|window| modal::active_dialog(&window))
+        .find(|dialog| dialog.accessible().and_then(|a| a.name()).as_deref() == Some(title))
+}
+
+fn record_editor(title: &str) -> gtk::Box {
+    let dialog = current_dialog(title).unwrap_or_else(|| panic!("Missing modal {title}"));
+    let window = dialog.toplevel().and_downcast::<gtk::Window>().unwrap();
+    assert_eq!(window.title().as_deref(), Some("ryn"));
+    assert_eq!(dialog.parent(), window.child());
+    assert_eq!(dialog.halign(), gtk::Align::Center);
+    assert_eq!(dialog.valign(), gtk::Align::Center);
+    assert!(has_dialog_backdrop(&window));
+    dialog
 }
 
 fn settings_records(app: &Rc<App>) {
@@ -536,7 +563,7 @@ fn settings_records(app: &Rc<App>) {
     wait_for(|| !provider.is_visible());
     assert!(click_label(page, "Local"));
     let edit = record_editor("Edit provider");
-    edit.close();
+    edit.hide();
     wait_for(|| !edit.is_visible());
 
     assert!(click_label(page, "MCP servers"));
@@ -581,7 +608,7 @@ fn settings_records(app: &Rc<App>) {
     assert!(has_label(page, "Ryn bridge"));
     assert!(click_label(page, "example"));
     let edit = record_editor("Edit server");
-    edit.close();
+    edit.hide();
     wait_for(|| !edit.is_visible());
 
     assert!(!click_label(page, "Memory"));
@@ -628,7 +655,7 @@ fn settings_records(app: &Rc<App>) {
     let edit = record_editor("Edit memory");
     glib::idle_add_local_once(|| {
         let confirm = record_editor("Delete");
-        assert!(has_label(&confirm.focused_widget().unwrap(), "Cancel"));
+        assert!(has_label(&dialog_focus(&confirm), "Cancel"));
         assert!(click_label(confirm.upcast_ref(), "Delete"));
     });
     assert!(click_label(edit.upcast_ref(), "Delete memory"));
@@ -874,15 +901,11 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     buffer.set_text("");
     let mut approvals = 0;
     glib::timeout_add_local(Duration::from_millis(20), move || {
-        for window in gtk::Window::list_toplevels() {
-            if let Ok(dialog) = window.downcast::<gtk::Window>()
-                && dialog.title().as_deref() == Some("Review agent request")
-            {
-                assert!(click_label(dialog.upcast_ref(), "Allow once"));
-                approvals += 1;
-                if approvals == 3 {
-                    return glib::ControlFlow::Break;
-                }
+        if let Some(dialog) = current_dialog("Review agent request") {
+            assert!(click_label(dialog.upcast_ref(), "Allow once"));
+            approvals += 1;
+            if approvals == 3 {
+                return glib::ControlFlow::Break;
             }
         }
         glib::ControlFlow::Continue

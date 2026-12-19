@@ -1,38 +1,31 @@
 use crate::{
     icons::{self, Icon, icon},
+    modal::attach_dialog,
     profile::Agent,
-    view::{app_window, button, label, styled, tool},
+    view::{button, label, styled, tool},
 };
 use gtk::{
     Box, Button,
     Orientation::{Horizontal, Vertical},
-    Window,
+    Widget,
     glib::{self, clone},
     prelude::*,
 };
 use std::{cell::Cell, rc::Rc};
 
 pub struct Panel {
-    pub window: Window,
+    pub dialog: Box,
     pub body: Box,
     pub actions: Box,
 }
 
 impl Panel {
-    pub fn new(parent: &Window, shape: Icon, title: &str, width: i32) -> Self {
-        let window = styled(
-            app_window(Window::new(gtk::WindowType::Toplevel)),
-            "record-dialog",
-        );
-        window.set_title(title);
-        window.set_transient_for(Some(parent));
-        window.set_destroy_with_parent(true);
-        window.set_modal(true);
-        window.set_type_hint(gtk::gdk::WindowTypeHint::Dialog);
-        window.set_skip_taskbar_hint(true);
-        window.set_position(gtk::WindowPosition::CenterOnParent);
-        window.set_default_size(width, -1);
-        if let Some(a) = window.accessible() {
+    pub fn new(parent: &impl IsA<Widget>, shape: Icon, title: &str, width: i32) -> Self {
+        let dialog = styled(Box::new(Vertical, 0), "record-dialog");
+        dialog.set_size_request(width, -1);
+        dialog.set_margin(20);
+        attach_dialog(parent, &dialog);
+        if let Some(a) = dialog.accessible() {
             a.set_role(gtk::atk::Role::Dialog);
             a.set_name(title);
         }
@@ -43,25 +36,15 @@ impl Panel {
         caption.set_max_width_chars(42);
         heading.pack_start(&caption, true, true, 0);
         let close = tool(Icon::Close, "Close");
-        close.connect_clicked(clone!(@weak window=>move |_|window.close()));
+        close.connect_clicked(clone!(@weak dialog=>move |_|dialog.hide()));
         heading.add(&close);
-        window.set_titlebar(Some(&heading));
-        window.connect_delete_event(|w, _| (!w.is_deletable()).into());
-        window.connect_key_press_event(|w, event| {
-            if event.keyval() == gtk::gdk::keys::constants::Escape && w.is_deletable() {
-                w.close();
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
-        });
-        let frame = Box::new(Vertical, 0);
         let body = Box::new(Vertical, 0);
         let actions = styled(Box::new(Horizontal, 8), "actions");
-        frame.pack_start(&body, true, true, 0);
-        frame.add(&actions);
-        window.add(&frame);
+        dialog.add(&heading);
+        dialog.pack_start(&body, true, true, 0);
+        dialog.add(&actions);
         Self {
-            window,
+            dialog,
             body,
             actions,
         }
@@ -75,43 +58,50 @@ impl Panel {
 
     pub fn dismiss(&self, title: &str) -> Button {
         let b = self.action("cancel", title);
-        let window = &self.window;
-        b.connect_clicked(clone!(@weak window=>move |_|window.close()));
+        let dialog = &self.dialog;
+        b.connect_clicked(clone!(@weak dialog=>move |_|dialog.hide()));
         b
     }
 
     pub fn wait(&self, focus: &impl IsA<gtk::Widget>) {
         let main = glib::MainLoop::new(None, false);
-        self.window
+        self.dialog
             .connect_destroy(clone!(@strong main=>move |_|main.quit()));
-        self.window.set_focus(Some(focus));
-        self.window.show_all();
+        self.dialog
+            .connect_hide(clone!(@strong main=>move |_|main.quit()));
+        self.dialog.show_all();
+        focus.grab_focus();
         main.run();
     }
 
     fn prompt(&self, action: &str, cancel: &str, style: &str) -> bool {
         let accepted = Rc::new(Cell::new(false));
-        let window = &self.window;
+        let dialog = &self.dialog;
         self.action(style, action)
-            .connect_clicked(clone!(@weak window,@strong accepted=>move |_|{
+            .connect_clicked(clone!(@weak dialog,@strong accepted=>move |_|{
                 accepted.set(true);
-                window.close();
+                dialog.hide();
             }));
         self.wait(&self.dismiss(cancel));
         accepted.get()
     }
 
-    fn message(&self, text: &str) {
+    fn message(&self, text: &str, min_height: i32) {
         let message = label(&text.replace('\0', "�"), "dialog-message");
         message.set_selectable(true);
         message.set_can_focus(false);
         message.set_line_wrap(true);
         message.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);
+        if min_height == 0 && text.chars().count() <= 300 && text.lines().count() <= 4 {
+            message.set_max_width_chars(30);
+            self.body.add(&message);
+            return;
+        }
         message.set_max_width_chars(52);
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.set_propagate_natural_height(true);
-        scroll.set_min_content_height(94);
+        scroll.set_min_content_height(min_height);
         scroll.set_max_content_height(280);
         scroll.add(&message);
         self.body.pack_start(&scroll, true, true, 0);
@@ -146,31 +136,32 @@ impl Panel {
     }
 }
 
-pub fn confirm(parent: &Window, message: &str, action: &str) -> bool {
-    let panel = Panel::new(parent, Icon::Alert, action, 450);
-    panel.message(message);
+pub fn confirm(parent: &impl IsA<Widget>, message: &str, action: &str) -> bool {
+    let panel = Panel::new(parent, Icon::Alert, action, 352);
+    panel.dialog.style_context().add_class("confirmation");
+    panel.message(message, 0);
     panel.prompt(action, "Cancel", "destructive")
 }
 
-pub fn add_project(parent: &Window, path: &std::path::Path) -> bool {
+pub fn add_project(parent: &impl IsA<Widget>, path: &std::path::Path) -> bool {
     let panel = Panel::new(parent, Icon::Folder, "Add project", 450);
-    panel.message(&format!("Add {} to your projects?", path.display()));
+    panel.message(&format!("Add {} to your projects?", path.display()), 94);
     panel.prompt("Add project", "Cancel", "start")
 }
 
-pub fn error(parent: &Window, message: &str) {
+pub fn error(parent: &impl IsA<Widget>, message: &str) {
     let panel = Panel::new(parent, Icon::Alert, "Something went wrong", 460);
-    panel.message(message);
+    panel.message(message, 94);
     panel.wait(&panel.dismiss("Close"));
 }
 
-pub fn approval(parent: &Window, source: &str, message: &str) -> bool {
+pub fn approval(parent: &impl IsA<Widget>, source: &str, message: &str) -> bool {
     let panel = Panel::new(parent, Icon::Agents, "Review agent request", 620);
     panel.details(source, message);
     panel.prompt("Allow once", "Deny", "start")
 }
 
-pub fn inspect(parent: &Window, title: &str, source: &str, body: &str) {
+pub fn inspect(parent: &impl IsA<Widget>, title: &str, source: &str, body: &str) {
     let panel = Panel::new(parent, Icon::Shell, title, 620);
     panel.details(source, body);
     panel.wait(&panel.dismiss("Close"));

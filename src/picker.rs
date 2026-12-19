@@ -238,15 +238,15 @@ impl Browser {
 }
 
 pub fn choose(
-    parent: &gtk::Window,
+    parent: &impl IsA<gtk::Widget>,
     title: &str,
     action: &str,
     mode: Mode,
     initial: Option<PathBuf>,
 ) -> Option<PathBuf> {
     let panel = Panel::new(parent, Icon::Folder, title, 680);
-    let window = &panel.window;
-    window.set_default_size(680, 504);
+    let dialog = &panel.dialog;
+    dialog.set_size_request(680, 504);
     let content = styled(Box::new(Vertical, 10), "picker");
     panel.body.pack_start(&content, true, true, 0);
     let nav = Box::new(Horizontal, 6);
@@ -337,11 +337,11 @@ pub fn choose(
         }));
     browser
         .accept
-        .connect_clicked(clone!(@weak window,@weak browser=>move |_|{
+        .connect_clicked(clone!(@weak dialog,@weak browser=>move |_|{
             let path=browser.target();
             if browser.valid(&path){
                 browser.result.replace(Some(path));
-                window.close();
+                dialog.hide();
             }else{browser.error("Selection is unavailable.");}
         }));
     go.connect_clicked(clone!(@weak browser=>move |_|{
@@ -351,7 +351,7 @@ pub fn choose(
     browser
         .location
         .connect_activate(move |_| go.emit_clicked());
-    window.connect_key_press_event(clone!(@weak browser=>@default-return glib::Propagation::Proceed,move |_,event|{
+    dialog.connect_key_press_event(clone!(@weak browser=>@default-return glib::Propagation::Proceed,move |_,event|{
         let ctrl=event.state().contains(ModifierType::CONTROL_MASK);
         match event.keyval(){
             key::l if ctrl=>{browser.location.grab_focus();browser.location.select_region(0,-1);}
