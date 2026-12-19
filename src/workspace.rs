@@ -73,10 +73,18 @@ impl Provider {
                     .into(),
             );
         }
-        if u.scheme() == "http"
-            && !matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
-        {
-            return Err("Use HTTPS outside localhost.".into());
+        if u.scheme() == "http" {
+            let host = u.host_str().unwrap_or_default();
+            if !matches!(host, "localhost" | "[::1]")
+                && !host
+                    .parse::<std::net::Ipv4Addr>()
+                    .is_ok_and(|ip| ip.is_loopback() || ip.is_private())
+            {
+                return Err(
+                    "HTTP requires localhost or a private IPv4 address. Use HTTPS for other hosts."
+                        .into(),
+                );
+            }
         }
         if !self.secret.is_empty() && !glib::uuid_string_is_valid(&self.secret) {
             return Err("Invalid wallet reference.".into());
@@ -341,9 +349,35 @@ mod tests {
         assert!(w.resolve(&agents[..1], Some(path), "", "").is_err());
     }
     #[test]
-    fn rejects_credential_bearing_urls() {
+    fn allows_http_for_local_and_private_providers() {
+        for url in [
+            "http://localhost:8080/v1",
+            "http://127.0.0.1:8080/v1",
+            "http://[::1]:8080/v1",
+            "http://10.0.0.173:8080/v1",
+            "http://172.16.0.1/v1",
+            "http://172.31.255.254/v1",
+            "http://192.168.1.100/v1",
+            "https://example.org/v1",
+        ] {
+            Provider {
+                name: "test".into(),
+                url: url.into(),
+                ..Default::default()
+            }
+            .validate()
+            .unwrap();
+        }
+    }
+    #[test]
+    fn rejects_public_http_and_credential_bearing_urls() {
         for url in [
             "http://example.org",
+            "http://10.0.0.173.example.org/v1",
+            "http://172.15.255.255/v1",
+            "http://172.32.0.1/v1",
+            "http://169.254.169.254/v1",
+            "http://user:password@10.0.0.173/v1",
             "https://user@host",
             "https://host/path?key=value",
             "file:///tmp/secret",

@@ -743,7 +743,7 @@ fn settings_records(app: &Rc<App>) {
     assert!(fill(
         provider.upcast_ref(),
         "http://127.0.0.1:8080/v1",
-        "http://localhost:8000/v1"
+        "http://10.0.0.173:8080/v1"
     ));
     assert!(click_label(provider.upcast_ref(), "Save provider"));
     wait_for(|| !provider.is_visible());

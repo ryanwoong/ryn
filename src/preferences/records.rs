@@ -274,7 +274,7 @@ impl App {
         }
         note(
             form,
-            "Use an OpenAI-compatible Chat Completions endpoint. Keep keys out of the URL. Model discovery contacts the saved provider.",
+            "Use an OpenAI-compatible Chat Completions endpoint. HTTP sends prompts and keys unencrypted. Use it only on localhost or a trusted private network. Model discovery contacts the saved provider.",
         );
         let id = if target.is_empty() {
             uuid()
