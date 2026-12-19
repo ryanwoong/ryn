@@ -159,12 +159,12 @@ pub fn restore_error(parent: &impl IsA<Widget>, message: &str) {
     panel.wait(&panel.dismiss("Close"));
 }
 
-pub fn end_session(parent: &impl IsA<Widget>, message: &str) -> bool {
-    let panel = Panel::new(parent, Icon::Archive, "End session", 380);
+pub fn archive_chat(parent: &impl IsA<Widget>, message: &str) -> bool {
+    let panel = Panel::new(parent, Icon::Archive, "Archive chat", 380);
     panel.dialog.style_context().add_class("confirmation");
     panel.dialog.style_context().add_class("archive-session");
     panel.message(message, 0);
-    panel.prompt("End session", "Cancel", "start")
+    panel.prompt("Archive chat", "Cancel", "start")
 }
 
 pub fn add_project(parent: &impl IsA<Widget>, path: &std::path::Path) -> bool {

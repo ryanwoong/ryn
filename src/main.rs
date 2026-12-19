@@ -68,6 +68,7 @@ struct App {
     agents: RefCell<Vec<Agent>>,
     sessions: RefCell<Vec<Session>>,
     chats: RefCell<std::collections::HashMap<String, Rc<chats::Chat>>>,
+    saved_rows: RefCell<std::collections::HashMap<String, gtk::Box>>,
     sequence: Cell<usize>,
 }
 
@@ -113,6 +114,7 @@ impl App {
             project_links: RefCell::new(Vec::new()),
             sessions: RefCell::new(Vec::new()),
             chats: Default::default(),
+            saved_rows: Default::default(),
             sequence: Cell::new(0),
         });
         app.ui.set_theme(app.theme.get());
@@ -120,6 +122,7 @@ impl App {
         app.ui.window.show_all();
         app.ui.landing.reset(true);
         app.refresh_projects();
+        app.load_saved_chats();
         app.go_home();
         app
     }
@@ -177,7 +180,7 @@ impl App {
                     return Propagation::Stop;
                 }
                 let running = app.sessions.borrow().iter().any(|s| s.live.get())||app.chats.borrow().values().any(|c|c.busy());
-                if running && !app.confirm("End all running sessions and quit ryn? Saved project messages will be in Archive. Unsent drafts and terminal output will be lost.","Quit ryn") {
+                if running && !app.confirm("End all running sessions and quit ryn? Saved chats will stay under their projects. Unsent drafts and terminal output will be lost.","Quit ryn") {
                     return Propagation::Stop;
                 }
                 Propagation::Proceed
@@ -410,6 +413,9 @@ impl App {
         let ui = &self.ui;
         let sessions = self.sessions.borrow();
         highlight(&ui.orchestrator, false);
+        for row in self.saved_rows.borrow().values() {
+            highlight(row, false);
+        }
         for c in self.chats.borrow().values() {
             highlight(&c.row, false);
         }
@@ -462,36 +468,17 @@ impl App {
             .iter()
             .find(|s| s.id == id && s.live.get())
             .map(|s| {
-                (
-                    format!("Stop {} in {}?", s.title, folder_name(&s.folder)),
-                    s.recorder.as_ref().map(|r| r.id.clone()),
-                )
-            });
-        if let Some((title, recording)) = prompt {
-            let confirmed = if let Some(chat) = recording {
-                let detail = match history::History::open(&self.data)
-                    .and_then(|db| db.recent(&chat, i64::MAX, 1))
-                {
-                    Ok(rows) if !rows.is_empty() => {
-                        "Saved messages will be in Archive. Restore requires the original CLI session."
-                    }
-                    Ok(_) => {
-                        "No saved messages yet. If you end now, there may be nothing to archive."
-                    }
-                    Err(_) => {
-                        "Ryn couldn’t verify the saved messages. You may lose this conversation."
-                    }
+                let detail = if s.recorder.is_some() {
+                    "Saved messages will stay under the project."
+                } else {
+                    "Terminal output will be lost."
                 };
-                dialogs::end_session(&self.ui.window, &format!("{title}\n{detail}"))
-            } else {
-                self.confirm(
-                    &format!("{title}\nTerminal output won’t be archived and can’t be restored."),
-                    "End session",
-                )
-            };
-            if !confirmed {
-                return;
-            }
+                format!("Stop {} in {}?\n{detail}", s.title, folder_name(&s.folder))
+            });
+        if let Some(message) = prompt
+            && !self.confirm(&message, "End session")
+        {
+            return;
         }
         let mut sessions = self.sessions.borrow_mut();
         let Some(index) = sessions.iter().position(|s| s.id == id) else {
@@ -508,7 +495,11 @@ impl App {
             .or_else(|| sessions.last())
             .map(|s| s.id);
         drop(sessions);
+        let recording = session.recorder.as_ref().map(|r| r.id.clone());
         drop(session);
+        if recording.is_some() {
+            self.load_saved_chats();
+        }
         if self.ui.pages.visible_child().as_ref() == Some(self.ui.archive.upcast_ref()) {
             self.show_archive();
         } else if active {
@@ -602,7 +593,7 @@ impl App {
         folder: PathBuf,
         resume: Option<(String, String)>,
     ) {
-        let restoring = resume.is_some();
+        let restoring = resume.as_ref().map(|(id, _)| id.clone());
         let instructions = if matches!(profile.kind, Profile::Claude | Profile::Codex) {
             match workspace::Workspace::load(&self.config) {
                 Ok(w) => w.instructions(&profile, Some(&folder)),
@@ -633,11 +624,25 @@ impl App {
             if app.ui.pages.visible_child().as_ref() == Some(loading.upcast_ref()) {
                 match result {
                     Ok((profile, folder, Ok((launch, capture)))) if app.registered(&folder) => {
+                        if let Some(id) = restoring {
+                            if let Err(e) = history::History::open(&app.data)
+                                .and_then(|db| db.set_archived(&id, false))
+                            {
+                                app.go_home();
+                                app.ui.pages.remove(&loading);
+                                return app.error(&e);
+                            }
+                            app.remove_saved_row(&id, &folder);
+                        }
                         app.open_session(profile, folder, launch, capture)
                     }
                     Ok((_, _, Err(error))) => {
-                        if restoring {
-                            app.show_archive();
+                        if let Some(id) = restoring {
+                            if app.saved_rows.borrow().contains_key(&id) {
+                                app.go_home();
+                            } else {
+                                app.show_archive();
+                            }
                             dialogs::restore_error(&app.ui.window, &error);
                         } else {
                             app.go_home();

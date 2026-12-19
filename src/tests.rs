@@ -368,7 +368,7 @@ fn four_interactive_terminals_keep_separate_working_directories() {
         let prompt = record_editor("End session");
         assert!(has_label(
             prompt.upcast_ref(),
-            "Stop Work #2 in Work?\nNo saved messages yet. If you end now, there may be nothing to archive."
+            "Stop Work #2 in Work?\nSaved messages will stay under the project."
         ));
         assert!(has_label(&dialog_focus(&prompt), "Cancel"));
         assert!(click_label(prompt.upcast_ref(), "Cancel"));
@@ -468,7 +468,32 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     let history = history::History::open(&app.data).unwrap();
     let chats = history.list().unwrap();
     assert_eq!(chats.len(), 2);
+    assert_eq!(app.saved_rows.borrow().len(), 2);
+    app.show_archive();
+    assert!(has_label(
+        app.ui.archive.upcast_ref(),
+        "No archived conversations"
+    ));
     for chat in chats {
+        assert!(!chat.archived);
+        let row = app.saved_rows.borrow()[&chat.id].clone();
+        assert_session_folder(&row, &chat.profile);
+        assert!(click_label(row.upcast_ref(), &chat.title));
+        assert!(has_label(app.ui.archive.upcast_ref(), "Resume"));
+        for action in ["Cancel", "Archive chat"] {
+            glib::idle_add_local_once(move || {
+                let prompt = record_editor("Archive chat");
+                assert!(click_label(prompt.upcast_ref(), action));
+            });
+            row.children()[1]
+                .downcast_ref::<gtk::Button>()
+                .unwrap()
+                .emit_clicked();
+            assert_eq!(
+                app.saved_rows.borrow().contains_key(&chat.id),
+                action == "Cancel"
+            );
+        }
         assert_eq!(
             chat.title,
             if chat.profile == "Work" {
@@ -1321,20 +1346,48 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     assert!(!has_label(archive, "/ryn-worker Test assignment"));
     app.focus_chat(&worker);
     glib::idle_add_local_once(|| {
-        let prompt = record_editor("End session");
+        let prompt = record_editor("Archive chat");
         assert!(has_label(&dialog_focus(&prompt), "Cancel"));
-        assert!(click_label(prompt.upcast_ref(), "End session"));
+        assert!(click_label(prompt.upcast_ref(), "Archive chat"));
     });
     app.key_press(
         gdk::keys::constants::W,
         gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK,
     );
     assert!(!app.chats.borrow().contains_key(&worker.id));
+    assert!(db.binding(&worker.id).unwrap().unwrap().archived);
+    assert!(app.restore(&worker.id).is_err());
+    assert!(db.tasks().unwrap().is_empty());
+    let restarted = App::new(app.config.clone(), app.data.clone());
+    assert!(!restarted.saved_rows.borrow().contains_key(&worker.id));
+    restarted.show_archive();
+    assert!(has_label(
+        restarted.ui.archive.upcast_ref(),
+        "/ryn-worker Test assignment"
+    ));
+    restarted.ui.window.hide();
+    drop(restarted);
     app.show_archive();
     assert!(click_label(archive, "/ryn-worker Test assignment"));
     assert!(has_label(archive, "Work done"));
     assert!(click_label(archive, "Restore"));
     let restored = app.chats.borrow()[&worker.id].clone();
+    assert!(!db.binding(&worker.id).unwrap().unwrap().archived);
+    let restarted = App::new(app.config.clone(), app.data.clone());
+    let row = restarted.saved_rows.borrow()[&worker.id].clone();
+    assert_session_folder(&row, &folder_name(folder));
+    restarted.show_archive();
+    assert!(!has_label(
+        restarted.ui.archive.upcast_ref(),
+        "/ryn-worker Test assignment"
+    ));
+    assert!(click_label(row.upcast_ref(), "/ryn-worker Test assignment"));
+    assert!(!restarted.saved_rows.borrow().contains_key(&worker.id));
+    let resumed = restarted.chats.borrow()[&worker.id].clone();
+    assert!(resumed.page.is_child_visible());
+    assert_eq!(resumed.selected_agent(), restored.selected_agent());
+    restarted.ui.window.hide();
+    drop(restarted);
     assert_eq!(db.read(&worker.id).unwrap(), messages);
     assert!(restored.page.is_child_visible());
     assert_eq!(restored.selected_agent().options.model, "selected");

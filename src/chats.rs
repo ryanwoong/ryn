@@ -517,6 +517,7 @@ impl App {
         c.cancel
             .connect_clicked(clone!(@weak c=>move |_|c.cancel_turn()));
         if let Some(path) = &c.folder {
+            self.remove_saved_row(id, path);
             self.ui.landing.add_session(path, &c.row);
         }
         self.ui.pages.add(&c.page);
@@ -528,7 +529,7 @@ impl App {
     pub fn end_chat(self: &Rc<Self>, c: &Chat) {
         let Some(folder) = &c.folder else { return };
         if c.busy() {
-            return self.error("Stop this turn before ending the session.");
+            return self.error("Stop this turn before archiving the chat.");
         }
         let saved = match History::open(&self.data).and_then(|db| db.binding(&c.id)) {
             Ok(binding) => binding.is_some(),
@@ -536,7 +537,7 @@ impl App {
         };
         let draft = !c.draft().is_empty();
         let title = format!(
-            "Close {} in {}?",
+            "{} in {}",
             c.sidebar_name.text(),
             crate::folder_name(folder)
         );
@@ -546,19 +547,28 @@ impl App {
             } else {
                 ""
             };
-            if !crate::dialogs::end_session(
+            if !crate::dialogs::archive_chat(
                 &self.ui.window,
-                &format!("{title}\nYou can restore this conversation from Archive.{warning}"),
+                &format!("Archive {title}? You can restore this conversation later.{warning}"),
+            ) || c.busy()
+            {
+                return;
+            }
+            if let Err(e) = History::open(&self.data).and_then(|db| db.set_archived(&c.id, true)) {
+                return self.error(&format!("Could not archive chat ({e})"));
+            }
+        } else {
+            let warning = if draft {
+                " Your unsent draft will be lost."
+            } else {
+                ""
+            };
+            if !self.confirm(
+                &format!("Close {title}? There are no messages to archive.{warning}"),
+                "Close session",
             ) {
                 return;
             }
-        } else if draft
-            && !self.confirm(
-                &format!("{title}\nYour draft will be lost. There are no messages to archive."),
-                "Discard draft",
-            )
-        {
-            return;
         }
         if !c.busy() {
             self.dismiss_chat(c);
@@ -581,9 +591,17 @@ impl App {
         }
     }
     pub fn restore(self: &Rc<Self>, id: &str) -> Result<Rc<Chat>> {
-        let binding = History::open(&self.data)?
+        self.resume_managed(id, false)
+    }
+
+    pub fn resume_managed(self: &Rc<Self>, id: &str, from_archive: bool) -> Result<Rc<Chat>> {
+        let db = History::open(&self.data)?;
+        let binding = db
             .binding(id)?
             .ok_or("This chat is a terminal transcript.")?;
+        if binding.archived && !from_archive {
+            return Err("Restore this chat from Archive first.".into());
+        }
         let path = binding.project;
         if !self.registered(&path) {
             return Err("Add this project to resume work.".into());
@@ -597,7 +615,14 @@ impl App {
         if let Some(effort) = binding.effort {
             a.options.reasoning = effort;
         }
-        self.managed(id, Some(path), a, binding.delegated)
+        let chat = self.managed(id, Some(path), a, binding.delegated)?;
+        if binding.archived
+            && let Err(error) = db.set_archived(id, false)
+        {
+            self.dismiss_chat(&chat);
+            return Err(error);
+        }
+        Ok(chat)
     }
     pub fn ask(
         self: &Rc<Self>,

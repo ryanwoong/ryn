@@ -41,6 +41,7 @@ pub struct Binding {
     pub effort: Option<String>,
     pub remote: String,
     pub delegated: bool,
+    pub archived: bool,
     pub project: std::path::PathBuf,
 }
 
@@ -195,7 +196,8 @@ impl History {
     }
     pub fn binding(&self, id: &str) -> Result<Option<Binding>> {
         let rows = self.0.query(
-            "SELECT agent, model, effort, effort IS NOT NULL, remote, delegated, project_path
+            "SELECT agent, model, effort, effort IS NOT NULL, remote, delegated, project_path,
+             EXISTS(SELECT 1 FROM archived_chats WHERE chat=chats.id)
              FROM ryn_runs JOIN chats ON chat=id WHERE chat=?",
             &[id],
         )?;
@@ -206,6 +208,7 @@ impl History {
             remote: row[4].clone(),
             delegated: row[5] == "1",
             project: (&row[6]).into(),
+            archived: row[7] == "1",
         }))
     }
 
@@ -219,7 +222,7 @@ impl History {
     }
 
     pub fn tasks(&self) -> Result<Vec<Vec<String>>> {
-        self.0.query("SELECT chat,project_path,profile,state,substr((SELECT body FROM messages WHERE chat_id=chat ORDER BY position LIMIT 1),1,140) FROM ryn_runs JOIN chats ON chat=id WHERE delegated=1 AND chat!=? ORDER BY updated_at DESC LIMIT 40",&[MAIN])
+        self.0.query("SELECT chat,project_path,profile,state,substr((SELECT body FROM messages WHERE chat_id=chat ORDER BY position LIMIT 1),1,140) FROM ryn_runs JOIN chats ON chat=id WHERE delegated=1 AND chat!=? AND chat NOT IN (SELECT chat FROM archived_chats) ORDER BY updated_at DESC LIMIT 40",&[MAIN])
     }
 }
 

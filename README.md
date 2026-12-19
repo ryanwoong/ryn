@@ -1,6 +1,6 @@
 # ryn
 
-A Rust workspace for Codex, Claude Code, OpenAI-compatible model servers and custom CLI sessions on Linux. Each project can have its own profiles, model and working directory. Switching sessions keeps the other processes running. Quitting ends running sessions. Saved project conversations remain available in **Archive**.
+A Rust workspace for Codex, Claude Code, OpenAI-compatible model servers and custom CLI sessions on Linux. Each project can have its own profiles, model and working directory. Switching sessions keeps the other processes running. Quitting ends running sessions. Saved chats stay under their project in the sidebar across restarts until you archive them.
 
 ## Run on Fedora KDE
 
@@ -42,7 +42,7 @@ Ryn Native uses `POST /chat/completions`, with JSON or server-sent event respons
 
 In **Workspace → Projects**, pick a registered folder and set its default profile, optional model and instructions. You can limit allowed profiles, disable project memory or exclude the folder from the orchestrator. Explicit profile choices use that profile’s own model unless a model is explicitly requested. Otherwise the project default takes priority over the first global profile. Saved references follow profile renames. If a selected profile is removed, choose a replacement.
 
-Open **Orchestrator** at the top of the sidebar for the main chat. It is always available, even before adding a project. Create a profile there if needed. The chat uses your global default unless you select a profile and optional model in **Settings → Workspace → Orchestrator**. You can also work directly in project chats without using the orchestrator. For example, ask “Use Claude CCR in Website to review the navbar. Use the default profile in Backend to check the login flow.” Review each requested action. Open any worker from **Tasks** or the sidebar, interrupt a running turn with **Stop**, or send your own message when the chat is idle. **Enter** sends and **Shift + Enter** adds a line. Reopen a managed project conversation from **Archive → Restore**.
+Open **Orchestrator** at the top of the sidebar for the main chat. It is always available, even before adding a project. Create a profile there if needed. The chat uses your global default unless you select a profile and optional model in **Settings → Workspace → Orchestrator**. You can also work directly in project chats without using the orchestrator. For example, ask “Use Claude CCR in Website to review the navbar. Use the default profile in Backend to check the login flow.” Review each requested action. Open any worker from **Tasks** or the sidebar, interrupt a running turn with **Stop**, or send your own message when the chat is idle. **Enter** sends and **Shift + Enter** adds a line. Select a saved conversation under its project to continue it.
 
 The main conversation persists across restarts. Use the controls below the text area in any managed chat to choose a profile, model and reasoning effort. The check marks your current selection. Changing profiles keeps your draft and uses the new profile’s model and effort. Choosing a different model resets effort to its default. Project chat selections stay with that conversation. **Manage profiles…** opens profile settings.
 
@@ -132,20 +132,24 @@ Adjust the paths, arguments and mappings for your setup. Start the router separa
 
 ## Shortcuts
 
-| Shortcut             | Action                        |
-| -------------------- | ----------------------------- |
-| Ctrl + ,             | Open or close Settings        |
-| Ctrl + Shift + H     | Home                          |
-| Ctrl + Shift + Y     | Archive                       |
-| Ctrl + Shift + O     | Add project                   |
-| Ctrl + Shift + N     | Choose a terminal or profile  |
-| Ctrl + Shift + T     | Open terminal                 |
-| Ctrl + Shift + W     | Close active session          |
-| Ctrl + Shift + C / V | Copy or paste in the terminal |
+| Shortcut             | Action                         |
+| -------------------- | ------------------------------ |
+| Ctrl + ,             | Open or close Settings         |
+| Ctrl + Shift + H     | Home                           |
+| Ctrl + Shift + Y     | Archive                        |
+| Ctrl + Shift + O     | Add project                    |
+| Ctrl + Shift + N     | Choose a terminal or profile   |
+| Ctrl + Shift + T     | Open terminal                  |
+| Ctrl + Shift + W     | Archive chat or close terminal |
+| Ctrl + Shift + C / V | Copy or paste in the terminal  |
 
 ## Archive
 
-Use **×** on a project chat or press **Ctrl + Shift + W** to end the session. Saved conversations leave the sidebar and appear in **Archive**. Open **Archive** above Settings or press **Ctrl + Shift + Y** to search by title, project or profile. Select a row to read the messages.
+Saved conversations stay under their project when you quit and reopen Ryn. After a restart the sidebar shows the first message of each saved chat. Select a managed chat to continue it. Closing a terminal leaves its captured conversation under the project. Select it to read the transcript and choose **Resume** to start the CLI again.
+
+To move a conversation to **Archive**, click **×** on its sidebar row or press **Ctrl + Shift + W** in a managed chat, then confirm **Archive chat**. Open **Archive** above Settings or press **Ctrl + Shift + Y** to search by title, project or profile. Select a row to read the messages.
+
+Earlier versions did not record which chats you archived. On upgrade, existing saved chats appear under their projects.
 
 - **Restore** reopens a managed chat under its project with its saved conversation, model and effort. For Codex and Claude terminals, Ryn uses the original CLI session ID and profile. The project must be registered and the original session must still be available to the CLI. You can read the archived messages even if the original files are gone.
 - **Delete permanently** removes the chat, its messages, summaries and usage records from Ryn after confirmation. It leaves project files, separately saved memories and provider history intact.

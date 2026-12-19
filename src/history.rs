@@ -36,6 +36,8 @@ pub struct Summary {
     pub title: String,
     pub updated: String,
     pub managed: bool,
+    pub archived: bool,
+    pub agent_id: String,
     pub native_id: String,
     pub terminal: Option<TerminalProfile>,
 }
@@ -94,6 +96,12 @@ impl History {
             )",
             &[],
         )?;
+        db.query(
+            "CREATE TABLE IF NOT EXISTS archived_chats (
+                chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE
+            )",
+            &[],
+        )?;
         crate::memory::install(&db)?;
         Ok(Self(db))
     }
@@ -146,14 +154,26 @@ impl History {
         result
     }
 
+    pub fn set_archived(&self, id: &str, archived: bool) -> Result<(), String> {
+        let sql = if archived {
+            "INSERT INTO archived_chats(chat) VALUES(?) ON CONFLICT DO NOTHING"
+        } else {
+            "DELETE FROM archived_chats WHERE chat=?"
+        };
+        self.0.query(sql, &[id])?;
+        Ok(())
+    }
+
     pub fn list(&self) -> Result<Vec<Summary>, String> {
         let rows = self.0.query(
             "SELECT id, project_path, profile,
             (SELECT substr(body,1,120) FROM messages WHERE chat_id=chats.id ORDER BY position LIMIT 1),
             strftime('%Y-%m-%d  %H:%M',updated_at,'unixepoch','localtime'),
-            EXISTS(SELECT 1 FROM ryn_runs WHERE chat=chats.id), provider_session_id,
-            t.agent, t.kind, t.model, t.effort
+            r.chat IS NOT NULL, provider_session_id,
+            t.agent, t.kind, t.model, t.effort, a.chat IS NOT NULL, coalesce(r.agent,t.agent)
             FROM chats LEFT JOIN terminal_profiles t ON t.chat=chats.id
+            LEFT JOIN ryn_runs r ON r.chat=chats.id
+            LEFT JOIN archived_chats a ON a.chat=chats.id
             WHERE id != 'orchestrator' ORDER BY updated_at DESC, chats.rowid DESC",
             &[],
         )?;
@@ -166,6 +186,8 @@ impl History {
                 title: row[3].split_whitespace().collect::<Vec<_>>().join(" "),
                 updated: row[4].clone(),
                 managed: row[5] == "1",
+                archived: row[11] == "1",
+                agent_id: row[12].clone(),
                 native_id: row[6].clone(),
                 terminal: (!row[7].is_empty()).then(|| TerminalProfile {
                     agent: row[7].clone(),
@@ -203,6 +225,39 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_explicit_archives_survive_restarts_as_archived() {
+        let root = tempfile::tempdir().unwrap();
+        let open = || History::open(root.path()).unwrap();
+        let chat = Chat {
+            id: "existing".into(),
+            folder: "/project".into(),
+            profile: "Claude".into(),
+            native_id: "session".into(),
+        };
+        let messages = [Message {
+            position: 1,
+            role: "user".into(),
+            text: "hello".into(),
+        }];
+        let db = open();
+        db.store(&chat, &messages).unwrap();
+        db.0.query("DROP TABLE archived_chats", &[]).unwrap();
+        drop(db);
+
+        assert!(!open().list().unwrap()[0].archived);
+        open().set_archived(&chat.id, true).unwrap();
+        open().store(&chat, &messages).unwrap();
+        assert!(open().list().unwrap()[0].archived);
+        open().set_archived(&chat.id, false).unwrap();
+        assert!(!open().list().unwrap()[0].archived);
+        assert_eq!(open().read(&chat.id).unwrap(), messages);
+        open().set_archived(&chat.id, true).unwrap();
+        open().delete(&chat.id).unwrap();
+        open().store(&chat, &messages).unwrap();
+        assert!(!open().list().unwrap()[0].archived);
+    }
 
     #[test]
     fn rejected_batch_leaves_no_partial_chat() {

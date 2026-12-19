@@ -43,7 +43,10 @@ impl Capture {
         let (id, mut native_id) =
             resume.unwrap_or_else(|| (glib::uuid_string_random().to_string(), String::new()));
         if restoring && !glib::uuid_string_is_valid(&native_id) {
-            return Err("The original session ID is unavailable. You can still read the messages in Archive.".into());
+            return Err(
+                "The original session ID is unavailable. Your saved messages are still available."
+                    .into(),
+            );
         }
         let home = |var: &str, default: &str| {
             launch
@@ -65,7 +68,7 @@ impl Capture {
                 let projects = home("CLAUDE_CONFIG_DIR", ".claude").join("projects");
                 let file = if restoring {
                     let file = claude_file(&projects, &native_id)?.ok_or(
-                        "Claude no longer has this session in the configured folder. Your saved messages are still in Archive."
+                        "Claude no longer has this session in the configured folder. Your saved messages are still available."
                     )?;
                     launch
                         .argv
@@ -93,7 +96,7 @@ impl Capture {
                             )?
                             .is_empty()
                     {
-                        return Err("Codex no longer has this thread in the configured folder. Your saved messages are still in Archive.".into());
+                        return Err("Codex no longer has this thread in the configured folder. Your saved messages are still available.".into());
                     }
                     launch
                         .argv

@@ -42,12 +42,82 @@ impl App {
                 .any(|s| s.recorder.as_ref().is_some_and(|r| r.id == id))
     }
 
+    pub fn remove_saved_row(&self, id: &str, folder: &Path) {
+        if let Some(row) = self.saved_rows.borrow_mut().remove(id) {
+            self.ui
+                .landing
+                .remove_session(folder, &row, &self.project_links.borrow());
+        }
+    }
+
+    pub fn load_saved_chats(self: &Rc<Self>) {
+        let chats = match History::open(&self.data).and_then(|db| db.list()) {
+            Ok(chats) => chats,
+            Err(e) => return self.error(&format!("Could not load saved chats ({e})")),
+        };
+        for chat in chats {
+            if chat.archived
+                || self.session_open(&chat.id)
+                || self.saved_rows.borrow().contains_key(&chat.id)
+            {
+                continue;
+            }
+            let chat = Rc::new(chat);
+            let agents = self.agents.borrow();
+            let profile = agents.iter().find(|a| a.id == chat.agent_id);
+            let kind = profile.map_or(Profile::Shell, |a| a.kind);
+            let name = profile.map_or(&chat.profile, |a| &a.name);
+            let title = if chat.title.is_empty() {
+                name
+            } else {
+                &chat.title
+            };
+            let (row, open, archive, caption) =
+                crate::view::session_row(kind, title, &label("", "session-status"));
+            let app = self;
+            open.connect_clicked(clone!(@weak app, @strong chat => move |_| {
+                if chat.managed {
+                    match app.restore(&chat.id) {
+                        Ok(c) => app.focus_chat(&c),
+                        Err(e) => {
+                            app.read_chat(&chat);
+                            crate::dialogs::restore_error(&app.ui.window, &e);
+                        }
+                    }
+                } else {
+                    app.read_chat(&chat);
+                }
+            }));
+            archive.connect_clicked(clone!(@weak app, @strong chat, @weak caption => move |_| app.archive_saved(&chat, &caption.text())));
+            self.ui.landing.add_session(Path::new(&chat.folder), &row);
+            self.saved_rows.borrow_mut().insert(chat.id.clone(), row);
+        }
+    }
+
+    fn archive_saved(self: &Rc<Self>, chat: &Summary, name: &str) {
+        let title = crate::memory::clip(name, 64);
+        if !crate::dialogs::archive_chat(
+            &self.ui.window,
+            &format!("Archive “{title}”? You can restore this conversation later."),
+        ) || self.session_open(&chat.id)
+        {
+            return;
+        }
+        if let Err(e) = History::open(&self.data).and_then(|db| db.set_archived(&chat.id, true)) {
+            return self.error(&format!("Could not archive chat ({e})"));
+        }
+        self.remove_saved_row(&chat.id, Path::new(&chat.folder));
+        if self.ui.pages.visible_child().as_ref() == Some(self.ui.archive.upcast_ref()) {
+            self.show_archive();
+        }
+    }
+
     pub fn show_archive(self: &Rc<Self>) {
         let mut chats = match History::open(&self.data).and_then(|db| db.list()) {
             Ok(chats) => chats,
             Err(e) => return self.error(&format!("Could not open Archive ({e})")),
         };
-        chats.retain(|chat| !self.session_open(&chat.id));
+        chats.retain(|chat| chat.archived && !self.session_open(&chat.id));
         let page = self.archive_page("Archive");
         let header = gtk::Box::new(Horizontal, 8);
         header.pack_start(&label("Archive", "heading"), true, true, 0);
@@ -61,7 +131,7 @@ impl App {
             title.set_xalign(0.5);
             empty.add(&title);
             empty.add(&label(
-                "Saved conversations appear here when you end a session.",
+                "Chats appear here when you choose Archive chat.",
                 "muted",
             ));
             page.pack_start(&empty, true, true, 0);
@@ -128,18 +198,19 @@ impl App {
     }
 
     fn restore_button(self: &Rc<Self>, chat: &Rc<Summary>) -> gtk::Button {
-        let restore = button("history-action", &gtk::Label::new(Some("Restore")));
+        let action = if chat.archived { "Restore" } else { "Resume" };
+        let restore = button("history-action", &gtk::Label::new(Some(action)));
         restore.set_valign(gtk::Align::Center);
         let app = self;
         restore.connect_clicked(clone!(@weak app, @strong chat => move |_| {
-            if let Err(error) = app.restore_archived(&chat) {
+            if let Err(error) = app.resume_chat(&chat) {
                 crate::dialogs::restore_error(&app.ui.window, &error);
             }
         }));
         restore
     }
 
-    fn restore_archived(self: &Rc<Self>, chat: &Summary) -> Result<()> {
+    fn resume_chat(self: &Rc<Self>, chat: &Summary) -> Result<()> {
         if self.session_open(&chat.id) {
             self.show_archive();
             return Err("This session is already open.".into());
@@ -147,12 +218,12 @@ impl App {
         let folder = Path::new(&chat.folder);
         if !self.registered(folder) || !folder.is_dir() {
             return Err(format!(
-                "Add {} to your projects to restore this chat. You can still read it in Archive.",
+                "Add {} to your projects to resume this chat.",
                 display_path(folder)
             ));
         }
         if chat.managed {
-            let restored = self.restore(&chat.id)?;
+            let restored = self.resume_managed(&chat.id, chat.archived)?;
             self.focus_chat(&restored);
             return Ok(());
         }
@@ -173,7 +244,7 @@ impl App {
             || chat.terminal.as_ref().is_some_and(|t| t.agent != agent.id)
         {
             return Err(format!(
-                "Restore requires the original {kind} profile. The saved messages are still in Archive."
+                "Resuming this chat requires the original {kind} profile."
             ));
         }
         if let Some(t) = &chat.terminal {
@@ -193,11 +264,32 @@ impl App {
             Ok(messages) => messages,
             Err(e) => return self.error(&format!("Could not read saved chat ({e})")),
         };
-        let page = self.archive_page("Archived chat");
+        let page = self.archive_page(if chat.archived {
+            "Archived chat"
+        } else {
+            "Saved chat"
+        });
+        if !chat.archived {
+            highlight(&self.ui.archive_button, false);
+            if let Some(row) = self.saved_rows.borrow().get(&chat.id) {
+                highlight(row, true);
+            }
+        }
         let header = gtk::Box::new(Horizontal, 10);
-        let back = button("history-action", &gtk::Label::new(Some("←  Archive")));
+        let back = button(
+            "history-action",
+            &gtk::Label::new(Some(if chat.archived {
+                "←  Archive"
+            } else {
+                "←  Home"
+            })),
+        );
         let app = self;
-        back.connect_clicked(clone!(@weak app => move |_| app.show_archive()));
+        if chat.archived {
+            back.connect_clicked(clone!(@weak app => move |_| app.show_archive()));
+        } else {
+            back.connect_clicked(clone!(@weak app => move |_| app.go_home()));
+        }
         header.add(&back);
         let project = display_path(Path::new(&chat.folder));
         header.pack_start(
@@ -206,14 +298,15 @@ impl App {
             true,
             0,
         );
-        let delete = styled(
-            button(
-                "history-action",
-                &gtk::Label::new(Some("Delete permanently")),
-            ),
-            "archive-delete",
-        );
-        delete.connect_clicked(clone!(@weak app, @strong chat => move |_| {
+        if chat.archived {
+            let delete = styled(
+                button(
+                    "history-action",
+                    &gtk::Label::new(Some("Delete permanently")),
+                ),
+                "archive-delete",
+            );
+            delete.connect_clicked(clone!(@weak app, @strong chat => move |_| {
             let name = crate::memory::clip(&chat.title, 64);
             let message = format!("Delete “{name}” from Ryn? You can’t recover its messages or summaries here. Project files and provider history stay intact.");
             if !app.confirm(&message, "Delete permanently") {
@@ -228,7 +321,8 @@ impl App {
                 Err(e) => app.error(&format!("Could not delete saved chat ({e})")),
             }
         }));
-        header.add(&delete);
+            header.add(&delete);
+        }
         header.add(&self.restore_button(chat));
         page.add(&header);
         let body = gtk::Box::new(Vertical, 14);
