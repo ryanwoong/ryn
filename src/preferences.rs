@@ -222,12 +222,14 @@ impl Permissions {
             .collect()
     }
 }
+
 pub struct ProfileFields {
-    pub page: Box,
-    pub native: Box,
-    pub managed: CheckButton,
+    pub connection: Box,
+    pub generation: Box,
+    pub instructions: Box,
     provider: ComboBoxText,
-    pub model: Entry,
+    pub cli_model: Entry,
+    pub native_model: Entry,
     prompt: TextView,
     temperature: Entry,
     output: Entry,
@@ -241,22 +243,15 @@ impl ProfileFields {
     pub fn new(app: &Rc<App>, dialog: &Box, a: &Agent) -> Self {
         let o = &a.options;
         let w = Workspace::load(&app.config).unwrap_or_default();
-        let page = Box::new(Vertical, 12);
-        let model = entry(&page, "Model", &o.model, "Use harness default");
-        let managed = check(
-            &page,
-            "Use managed chat with Ryn tools instead of a terminal",
-            o.managed,
-        );
-        managed.set_no_show_all(true);
-        let native = Box::new(Vertical, 10);
+        let native = a.kind == Profile::Native;
+        let cli_model = input(if native { "" } else { &o.model }, "CLI default");
         let provider = dropdown(
             std::iter::once((String::new(), "Choose a provider".into())).chain(
                 w.providers
                     .iter()
                     .map(|(id, p)| (id.clone(), p.name.clone())),
             ),
-            &o.provider,
+            if native { &o.provider } else { "" },
         );
         let connection = Box::new(Horizontal, 8);
         connection.pack_start(&provider, true, true, 0);
@@ -264,21 +259,17 @@ impl ProfileFields {
         add.connect_clicked(clone!(@weak app, @weak dialog, @weak provider => move |_| {
             app.add_profile_provider(&dialog, &provider);
         }));
-        row(&native, "Provider", &connection);
-        note(
-            &native,
-            "To look up model IDs, open the saved provider in Agents → Providers.",
-        );
-        let probe = action(&native, "Test instructions and tools");
+        let native_model = input(if native { &o.model } else { "" }, "Model ID");
+        let generation = Box::new(Vertical, 16);
+        let probe = action(&generation, "Test instructions and tools");
         let status = label(
             "Sends one test prompt. No workspace data or real tools are included.",
             "muted",
         );
         status.set_line_wrap(true);
         status.set_max_width_chars(62);
-        native.add(&status);
-        probe.connect_clicked(clone!(@weak app, @weak model, @weak provider, @weak status => move |b| {
-            let id = model.text().trim().to_owned();
+        generation.add(&status);
+        probe.connect_clicked(clone!(@weak app, @weak native_model, @weak provider, @weak status => move |b| {
             let connections = match Workspace::load(&app.config) {
                 Ok(w) => w.providers,
                 Err(e) => return status.set_text(&e),
@@ -286,6 +277,7 @@ impl ProfileFields {
             let Some(endpoint) = connections.get(&pick(&provider)).cloned() else {
                 return status.set_text("Choose a saved provider.");
             };
+            let id = native_model.text().trim().to_owned();
             if id.is_empty() {
                 return status.set_text("Enter a model ID first.");
             }
@@ -305,7 +297,6 @@ impl ProfileFields {
                 button.set_sensitive(true);
             });
         }));
-        let generation = section(&native, "Generation and external tools");
         let temperature = entry(
             &generation,
             "Temperature",
@@ -345,26 +336,23 @@ impl ProfileFields {
                 });
             }),
         );
-        native.show_all();
-        native.set_no_show_all(true);
-        page.add(&native);
-        let prompt = text(
-            &page,
-            "Instructions · appended for CLI agents, system prompt for Ryn Native",
-            &o.instructions,
+        let instructions = Box::new(Vertical, 16);
+        let prompt = text(&instructions, "Profile instructions", &o.instructions);
+        note(
+            &instructions,
+            "Ryn appends these instructions to the CLI prompt or uses them as the system prompt for Ryn Native.",
         );
-        let reset = action(&page, "Restore default");
+        let reset = action(&instructions, "Restore default");
         reset.connect_clicked(clone!(@weak prompt=>move |_|prompt.buffer().unwrap().set_text("")));
-        let memory = check(&page, "Use memory in managed chats", !o.no_memory);
-        let permissions = Permissions::new(&page, &o.permissions, false);
-        page.show_all();
-        page.set_no_show_all(true);
+        let memory = check(&instructions, "Use memory in managed chats", !o.no_memory);
+        let permissions = Permissions::new(&instructions, &o.permissions, false);
         Self {
-            page,
-            native,
-            managed,
+            connection,
+            generation,
+            instructions,
             provider,
-            model,
+            cli_model,
+            native_model,
             prompt,
             temperature,
             output,
@@ -375,15 +363,20 @@ impl ProfileFields {
             servers,
         }
     }
-    pub fn read(&self, kind: Profile) -> Result<Options> {
+    pub fn read(&self, kind: Profile, managed: bool) -> Result<Options> {
         if kind == Profile::Custom {
             return Ok(Options::default());
         }
+        let (provider, model) = if kind == Profile::Native {
+            (pick(&self.provider), self.native_model.text().trim().into())
+        } else {
+            (String::new(), self.cli_model.text().trim().into())
+        };
         Ok(Options {
-            provider: pick(&self.provider),
-            model: self.model.text().trim().into(),
+            provider,
+            model,
             instructions: content(&self.prompt),
-            managed: self.managed.is_active(),
+            managed,
             temperature: self.temperature.text().trim().into(),
             output: self
                 .output

@@ -22,6 +22,7 @@ pub enum Icon {
     Shell,
     Panel,
     Arrow,
+    Back,
     Send,
     Stop,
     Tasks,
@@ -219,7 +220,11 @@ fn paint(shape: Icon, c: &Context, size: i32) {
                 line(13., y, 21., y);
             }
         }
-        Arrow => {
+        Arrow | Back => {
+            if matches!(shape, Back) {
+                c.translate(24., 0.);
+                c.scale(-1., 1.);
+            }
             line(4., 12., 20., 12.);
             line(14., 6., 20., 12.);
             c.line_to(14., 18.);

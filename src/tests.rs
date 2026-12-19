@@ -142,8 +142,15 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     assert_eq!(settings.tabs.current_page(), Some(1));
     let editor = record_editor("Add profile");
     let name = find_widget::<gtk::Entry>(editor.upcast_ref()).unwrap();
+    assert_eq!(name.text(), "Codex");
+    assert_eq!(dialog_focus(&editor), *name.upcast_ref::<gtk::Widget>());
+    assert_eq!(name.selection_bounds(), None);
+    assert_eq!(name.position(), 5);
+    assert!(click_label(editor.upcast_ref(), "Claude"));
+    assert_eq!(name.text(), "Claude");
     name.set_text("Draft");
     assert!(click_label(editor.upcast_ref(), "Ryn Native"));
+    assert_eq!(name.text(), "Draft");
     assert!(click_label(editor.upcast_ref(), "Add provider"));
     let provider = record_editor("Add provider");
     assert!(!editor.is_sensitive());
@@ -203,6 +210,7 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     assert!(click_label(server.upcast_ref(), "Save server"));
     wait_for(|| !server.is_visible());
     assert!(click_label(editor.upcast_ref(), "draft_tools"));
+    assert!(click_label(editor.upcast_ref(), "Back to profile"));
     assert_eq!(selected.active_text().as_deref(), Some("Draft server"));
     assert_eq!(name.text(), "Draft");
     glib::idle_add_local_once(|| {
@@ -266,11 +274,31 @@ fn four_interactive_terminals_keep_separate_working_directories() {
             .unwrap()
             .set_text(label);
         assert!(click_label(editor.upcast_ref(), cli));
+        if cli == "Claude" {
+            assert!(click_label(editor.upcast_ref(), "Managed chat"));
+            labeled_button(editor.upcast_ref(), "Instructions and permissions")
+                .unwrap()
+                .grab_focus();
+            assert!(click_label(
+                editor.upcast_ref(),
+                "Instructions and permissions"
+            ));
+            let prompt = find_widget::<gtk::TextView>(editor.upcast_ref()).unwrap();
+            assert_eq!(dialog_focus(&editor), *prompt.upcast_ref::<gtk::Widget>());
+            prompt.buffer().unwrap().set_text("Keep answers short.");
+            assert!(click_label(editor.upcast_ref(), "Back to profile"));
+        }
         assert!(click_label(editor.upcast_ref(), "Create profile"));
         wait_for(|| !editor.is_visible());
     }
     assert_eq!(app.agents.borrow()[0].name, "Work");
     assert_eq!(app.agents.borrow()[0].kind, Profile::Claude);
+    assert!(app.agents.borrow()[0].options.managed);
+    assert_eq!(
+        app.agents.borrow()[0].options.instructions,
+        "Keep answers short."
+    );
+    assert!(!app.agents.borrow()[1].options.managed);
     assert!(click_label(
         &panel.page.visible_child().unwrap(),
         "Make default"
@@ -467,6 +495,7 @@ fn four_interactive_terminals_keep_separate_working_directories() {
         "Optional flags and values",
         r#"-c 'printf "%s" "$DEMO" > launched'"#
     ));
+    assert!(click_label(&editor, "CLI settings"));
     assert!(click_label(&editor, "+ Variable"));
     assert!(fill(&editor, "Variable name", "DEMO"));
     assert!(fill(&editor, "Value", "test passed"));

@@ -36,6 +36,10 @@ fn show_error(label: &Label, error: &str) {
 }
 
 impl AgentPanel {
+    fn editor_height(window_height: i32) -> i32 {
+        (window_height - 120).clamp(420, 588)
+    }
+
     pub fn new() -> Self {
         let page = transitions::stack();
         page.set_homogeneous(false);
@@ -125,6 +129,16 @@ pub(crate) fn choice(text: &str, shape: Option<Icon>, group: Option<&RadioButton
 impl App {
     pub fn connect_profiles(app: &Rc<Self>) {
         let panel = &app.ui.settings.profiles;
+        app.ui
+            .window
+            .connect_size_allocate(clone!(@weak app => move |_, area| {
+                let height = AgentPanel::editor_height(area.height());
+                if let Some(dialog) = app.ui.settings.profiles.editor.upgrade()
+                    && dialog.height_request() != height
+                {
+                    dialog.set_height_request(height);
+                }
+            }));
         panel
             .add
             .connect_clicked(clone!(@weak app => move |_| app.edit_agent(None)));

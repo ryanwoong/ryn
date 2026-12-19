@@ -1,15 +1,15 @@
-use super::{action, choice, show_error};
+use super::{AgentPanel, action, choice, show_error};
 use crate::{
     App,
     credentials::Changes,
-    icons::Icon,
+    icons::{Icon, icon},
     profile::{Agent, Config, Profile, path_input},
     settings::Editor,
     transitions,
-    view::{clipped, label, styled, tool},
+    view::{button, clipped, label, styled, tool},
 };
 use gtk::{
-    Box, Entry,
+    Box, Button, Entry,
     Orientation::{Horizontal, Vertical},
     RadioButton,
     glib::{self, clone},
@@ -26,19 +26,97 @@ fn entry(hint: &str, text: &str) -> Entry {
 }
 
 fn field(title: &str, widget: &impl IsA<gtk::Widget>) -> Box {
-    let col = Box::new(Vertical, 6);
-    col.add(&label(title, "section"));
+    let col = Box::new(Vertical, 9);
+    let heading = label(title, "section");
+    heading.set_mnemonic_widget(Some(widget));
+    col.add(&heading);
     col.add(widget);
     col
 }
 
 fn columns(items: &[&dyn AsRef<gtk::Widget>]) -> Box {
-    let row = Box::new(Horizontal, 8);
+    let row = Box::new(Horizontal, 12);
     row.set_homogeneous(true);
     for item in items {
         row.add(item.as_ref());
     }
     row
+}
+
+fn mode(title: &str, detail: &str, group: Option<&RadioButton>) -> RadioButton {
+    let radio = styled(RadioButton::new(), "profile-mode");
+    radio.join_group(group);
+    let text = Box::new(Vertical, 4);
+    text.add(&label(title, "profile-mode-title"));
+    text.add(&label(detail, "muted"));
+    radio.add(&text);
+    if let Some(a) = radio.accessible() {
+        a.set_name(title);
+        a.set_description(detail);
+    }
+    radio
+}
+
+fn optional(widget: &impl IsA<gtk::Widget>) {
+    widget.show_all();
+    widget.set_no_show_all(true);
+}
+
+fn settings_link(
+    stack: &gtk::Stack,
+    links: &Box,
+    back: &Button,
+    shape: Icon,
+    title: &str,
+    detail: &str,
+    content: &Box,
+) -> Button {
+    let line = Box::new(Horizontal, 10);
+    line.add(&icon(shape, 17));
+    line.add(&label(title, "section"));
+    let summary = label(detail, "muted");
+    summary.set_xalign(1.);
+    summary.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    line.pack_start(&summary, true, true, 0);
+    line.add(&icon(Icon::ChevronRight, 14));
+    let open = button("profile-link", &line);
+    optional(&open);
+    links.add(&open);
+
+    let page = Box::new(Vertical, 20);
+    page.add(&label(title, "profile-name"));
+    page.add(content);
+    stack.add(&page);
+    open.connect_clicked(clone!(@weak stack, @weak page, @weak back => move |_| {
+        stack.set_visible_child(&page);
+        back.show();
+        if page.focus_child().is_none() {
+            page.child_focus(gtk::DirectionType::TabForward);
+        }
+    }));
+    back.connect_clicked(clone!(@weak stack, @weak open, @weak page => move |back| {
+        if stack.visible_child().as_ref() != Some(page.upcast_ref()) {
+            return;
+        }
+        back.hide();
+        stack.set_visible_child_name("setup");
+        open.grab_focus();
+    }));
+    open
+}
+
+fn suggested_name(kind: Profile, agents: &[Agent]) -> String {
+    let base = kind.name();
+    let mut suggestion = base.to_owned();
+    let mut count = 2;
+    while agents
+        .iter()
+        .any(|a| a.name.eq_ignore_ascii_case(&suggestion))
+    {
+        suggestion = format!("{base} {count}");
+        count += 1;
+    }
+    suggestion
 }
 
 fn path_field(dialog: &Box, title: &'static str, input: &Entry, folder: bool) -> Box {
@@ -204,34 +282,69 @@ impl App {
         };
         let editor = Editor::new(&self.ui.window, Icon::Agents, title, save_label);
         let dialog = editor.dialog.clone();
+        dialog.style_context().add_class("profile-editor");
         dialog.set_size_request(
             700,
-            (self.ui.window.allocated_height() - 160).clamp(360, 540),
+            AgentPanel::editor_height(self.ui.window.allocated_height()),
         );
         self.ui.settings.profiles.editor.set(Some(&dialog));
-        let form = &editor.form;
-        let name = entry("", if index.is_some() { &agent.name } else { "" });
-        name.set_max_length(40);
+        let stack = transitions::stack();
+        stack.set_homogeneous(false);
+        editor.form.add(&stack);
+        let setup = Box::new(Vertical, 22);
+        stack.add_named(&setup, "setup");
+
         let codex = choice("Codex", Some(Icon::Codex), None);
         let claude = choice("Claude", Some(Icon::Claude), Some(&codex));
+        let native = choice("Ryn Native", Some(Icon::Mark), Some(&codex));
         let other = choice("Custom", Some(Icon::Shell), Some(&codex));
+        let types = styled(
+            columns(&[&codex, &claude, &native, &other]),
+            "profile-agents",
+        );
+        let agent_row = Box::new(Vertical, 9);
+        let heading = Box::new(Horizontal, 12);
+        heading.pack_start(&label("Agent", "section"), true, true, 0);
+        let help = label("", "muted");
+        heading.add(&help);
+        agent_row.add(&heading);
+        agent_row.add(&types);
+        setup.add(&agent_row);
+
+        let fields = crate::preferences::ProfileFields::new(self, &dialog, &agent);
+        let connection = field("Provider", &fields.connection);
+        optional(&connection);
+        setup.add(&connection);
+        let name = entry("", if index.is_some() { &agent.name } else { "" });
+        name.set_max_length(40);
+        let cli_model = field("Model", &fields.cli_model);
+        let native_model = field("Model", &fields.native_model);
+        optional(&cli_model);
+        optional(&native_model);
+        let identity = columns(&[&field("Profile name", &name), &cli_model, &native_model]);
+        setup.add(&identity);
+
+        let terminal = mode("Terminal", "Use the CLI directly.", None);
+        let managed = mode(
+            "Managed chat",
+            "Use Ryn’s composer and tools.",
+            Some(&terminal),
+        );
+        managed.set_active(agent.options.managed);
+        let chat_mode = field("Chat mode", &columns(&[&terminal, &managed]));
+        optional(&chat_mode);
+        setup.add(&chat_mode);
+
+        let cli = Box::new(Vertical, 18);
         let default = choice("Default", None, None);
         let custom = choice("Custom", None, Some(&default));
-        let modes = columns(&[&default, &custom]);
-        let native = choice("Ryn Native", Some(Icon::Mark), Some(&codex));
-        let types = columns(&[&codex, &claude, &native, &other]);
-        form.add(&field("Profile name", &name));
-        let options = Box::new(Vertical, 10);
-        options.pack_start(&field("Agent", &types), true, true, 0);
-        let configuration = field("Configuration", &modes);
-        configuration.show_all();
-        configuration.set_no_show_all(true);
-        options.add(&configuration);
-        form.add(&options);
-        let help = label("", "muted");
-        help.set_line_wrap(true);
-        help.set_max_width_chars(70);
-        form.add(&help);
+        let configuration = field("Configuration", &columns(&[&default, &custom]));
+        optional(&configuration);
+        cli.add(&configuration);
+        let cli_hint = label("", "muted");
+        cli_hint.set_line_wrap(true);
+        cli_hint.set_max_width_chars(68);
+        cli.add(&cli_hint);
         let config = agent.custom.clone().unwrap_or_default();
         let directory = entry(
             "Use the CLI default",
@@ -249,19 +362,15 @@ impl App {
             &field("Executable", &executable),
             &field("Arguments", &arguments),
         ]);
+        let custom_command = Box::new(Vertical, 0);
+        optional(&custom_command);
+        setup.add(&custom_command);
+        let cli_command = Box::new(Vertical, 0);
+        optional(&cli_command);
+        cli.add(&cli_command);
         command.show_all();
-        command.set_no_show_all(true);
-        form.add(&command);
-        let dirs = path_field(&dialog, "CLI config folder", &directory, true);
-        dirs.show_all();
-        dirs.set_no_show_all(true);
-        form.add(&dirs);
-        let fields = crate::preferences::ProfileFields::new(self, &dialog, &agent);
-        form.add(&fields.page);
-        let model = fields.model.clone();
-        let extras = fields.page.clone();
-        let api = fields.native.clone();
-        let managed = fields.managed.clone();
+        cli_command.add(&command);
+        cli.add(&path_field(&dialog, "CLI config folder", &directory, true));
         let variables = Variables::default();
         let (vars, rows) = variables.section("Environment variables", false);
         for (key, value) in &config.variables {
@@ -311,50 +420,125 @@ impl App {
         hint.set_line_wrap(true);
         hint.set_max_width_chars(70);
         advanced.add(&hint);
-        advanced.show_all();
-        advanced.set_no_show_all(true);
-        form.add(&advanced);
-        if agent.kind == Profile::Native {
-            native.set_active(true);
-        }
-        if agent.kind == Profile::Claude {
-            claude.set_active(true);
-        }
-        if agent.kind == Profile::Custom {
-            other.set_active(true);
-        }
-        custom.set_active(agent.custom.is_some());
-        let has_secrets = !config.secrets.is_empty();
-        let update = clone!(@weak extras,@weak api,@weak managed,@weak dirs,@weak native,@weak name,@weak claude,@weak other,@weak configuration,@weak model,@weak command,@weak custom,@weak advanced,@weak executable,@weak help,@weak directory => move || {
-            let kind = kind(&claude,&other,&native);
-            let local=kind==Profile::Native;
-            let manual = !local && (kind == Profile::Custom || custom.is_active());
-            extras.set_visible(kind!=Profile::Custom);api.set_visible(local);managed.set_visible(!local);dirs.set_visible(!local);
-            if kind == Profile::Custom { custom.set_active(true); }
-            configuration.set_visible(!local && kind != Profile::Custom);
-            model.set_placeholder_text(Some(if local { "Model ID" } else { "Use harness default" }));
-            name.set_placeholder_text(Some(kind.name()));
-            directory.set_tooltip_text(Some(kind.directory_key()));
-            executable.set_placeholder_text(Some(if kind == Profile::Custom { "Command or absolute path" } else { kind.program() }));
-            help.set_text(if local{"Choose an OpenAI-compatible provider and enter the model ID it serves."}else if kind == Profile::Custom { "Runs in a terminal without chat capture. The config folder sets XDG_CONFIG_HOME." }
-            else if manual { "Customize how the CLI starts. Chat history stays enabled." }
-            else if has_secrets { "Saving Default removes this profile’s custom settings and saved secrets." }
-            else { "Uses your CLI login. Choose a separate config folder for another account." });
-            command.set_visible(manual);
-            advanced.set_visible(manual);
-            if manual { transitions::enter(&advanced); }
-        });
-        for toggle in [&claude, &other, &native, &custom] {
-            let update = update.clone();
-            toggle.connect_toggled(move |_| update());
-        }
-        update();
-        let app = self;
+        optional(&advanced);
+        cli.add(&advanced);
+        let links = styled(Box::new(Vertical, 0), "profile-links");
+        setup.add(&links);
         let actions = &editor.actions;
+        let caption = Box::new(Horizontal, 8);
+        caption.add(&icon(Icon::Back, 16));
+        caption.add(&gtk::Label::new(Some("Back to profile")));
+        let back = button("profile-back", &caption);
+        optional(&back);
+        back.hide();
+        actions.add(&back);
+        let cli_link = settings_link(
+            &stack,
+            &links,
+            &back,
+            Icon::Settings,
+            "CLI settings",
+            "Config folder, command and environment",
+            &cli,
+        );
+        let generation_link = settings_link(
+            &stack,
+            &links,
+            &back,
+            Icon::Settings,
+            "Generation and external tools",
+            "Output, streaming and MCP",
+            &fields.generation,
+        );
+        let instructions_link = settings_link(
+            &stack,
+            &links,
+            &back,
+            Icon::Edit,
+            "Instructions and permissions",
+            "Prompt, memory and tools",
+            &fields.instructions,
+        );
+        match agent.kind {
+            Profile::Native => native.set_active(true),
+            Profile::Claude => claude.set_active(true),
+            Profile::Custom => other.set_active(true),
+            _ => codex.set_active(true),
+        }
+        custom.set_active(agent.custom.is_some() && agent.kind != Profile::Custom);
+        let has_secrets = !config.secrets.is_empty();
+        let app = self;
+        let automatic_name = Rc::new(std::cell::Cell::new(index.is_none()));
+        name.connect_changed(clone!(@strong automatic_name => move |_| automatic_name.set(false)));
+        let update = clone!(
+            @weak app, @weak native, @weak claude, @weak other, @weak custom,
+            @weak name, @weak help, @weak cli_model, @weak native_model, @weak chat_mode,
+            @weak connection, @weak cli_link, @weak generation_link,
+            @weak instructions_link, @weak directory, @weak configuration, @weak cli_hint,
+            @weak custom_command, @weak cli_command, @weak command, @weak executable, @weak advanced
+            => move || {
+            let kind = kind(&claude, &other, &native);
+            let local = kind == Profile::Native;
+            let program = kind == Profile::Custom;
+            let cli = !local && !program;
+            let manual = cli && custom.is_active();
+            help.set_text(match kind {
+                Profile::Native => "Connect to an OpenAI-compatible model.",
+                Profile::Custom => "Run a terminal command without chat capture.",
+                _ if manual => "Uses your custom CLI configuration.",
+                Profile::Claude => "Uses your Claude Code sign-in.",
+                _ => "Uses your Codex sign-in.",
+            });
+            if index.is_none() {
+                let suggestion = suggested_name(kind, &app.agents.borrow());
+                if automatic_name.get() && name.text() != suggestion {
+                    name.set_text(&suggestion);
+                    automatic_name.set(true);
+                }
+                name.set_placeholder_text(Some(&suggestion));
+            } else {
+                name.set_placeholder_text(Some(kind.name()));
+            }
+            cli_model.set_visible(cli);
+            native_model.set_visible(local);
+            chat_mode.set_visible(cli);
+            connection.set_visible(local);
+            cli_link.set_visible(!local);
+            generation_link.set_visible(local);
+            instructions_link.set_visible(!program);
+            configuration.set_visible(cli);
+            directory.set_tooltip_text(Some(kind.directory_key()));
+            executable.set_placeholder_text(Some(if program { "Command or absolute path" } else { kind.program() }));
+            let slot = if program { &custom_command } else { &cli_command };
+            if command.parent().as_ref() != Some(slot.upcast_ref()) {
+                command.parent().and_downcast::<Box>().unwrap().remove(&command);
+                slot.add(&command);
+            }
+            custom_command.set_visible(program);
+            cli_command.set_visible(manual);
+            advanced.set_visible(manual || program);
+            cli_hint.set_text(if program { "The config folder sets XDG_CONFIG_HOME for this program." }
+                else if manual { "Change how the CLI starts while keeping chat capture." }
+                else if has_secrets { "Saving Default removes this profile’s custom settings and saved secrets." }
+                else { "Use a separate config folder to sign in with another account." });
+        });
+        for toggle in [&codex, &claude, &other, &native] {
+            let update = update.clone();
+            toggle.connect_toggled(move |button| {
+                if button.is_active() {
+                    update();
+                }
+            });
+        }
+        custom.connect_toggled(clone!(@strong update => move |_| update()));
+        update();
         let error = clipped("", "error");
         error.set_no_show_all(true);
         if let Some(i) = index {
             let remove = editor.remove("Remove profile");
+            stack.connect_visible_child_notify(clone!(@weak remove => move |stack| {
+                remove.set_visible(stack.visible_child_name().as_deref() == Some("setup"));
+            }));
             remove.connect_clicked(clone!(@weak dialog,@weak app,@weak error => move |_| {
                 let mut profiles = app.agents.borrow().clone();
                 let agent = profiles.remove(i);
@@ -364,17 +548,23 @@ impl App {
             }));
         }
         actions.pack_start(&error, true, true, 0);
+        let save = &editor.save;
+        name.connect_activate(clone!(@weak save => move |_| save.emit_clicked()));
         editor.save.connect_clicked(clone!(@weak app,@weak error,@weak name => move |_| {
             let kind = kind(&claude,&other,&native);
             let mut agent = Agent::from(kind);
             if let Some(i) = index {
                 agent.id = app.agents.borrow()[i].id.clone();
             }
-            agent.options = match fields.read(kind) {
+            agent.options = match fields.read(kind, managed.is_active()) {
                 Ok(options) => options,
                 Err(e) => return show_error(&error, &e),
             };
-            if !name.text().trim().is_empty() { agent.name = name.text().trim().into(); }
+            agent.name = if name.text().trim().is_empty() {
+                name.placeholder_text().unwrap_or_default().into()
+            } else {
+                name.text().trim().into()
+            };
             if kind!=Profile::Native{agent.directory = path_input(&directory.text());}
             if agent.directory.as_ref().is_some_and(|p| !p.is_dir()) {
                 return show_error(&error,"Choose an existing CLI config folder.");
@@ -397,6 +587,7 @@ impl App {
             app.save_profiles(profiles,changes,&error);
         }));
         dialog.show_all();
-        name.grab_focus();
+        name.grab_focus_without_selecting();
+        name.set_position(-1);
     }
 }

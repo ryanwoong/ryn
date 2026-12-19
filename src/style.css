@@ -1054,6 +1054,96 @@ window.ryn decoration {
 .ryn .record-dialog .actions .error {
   color: @ryn_danger;
 }
+.ryn .profile-editor .workspace-header {
+  padding: 20px 26px 12px 30px;
+  border-bottom: none;
+  background: @ryn_canvas;
+}
+.ryn .profile-editor .workspace-header > .glyph {
+  color: @ryn_link;
+  background: @ryn_selection;
+  border-radius: 10px;
+  min-width: 34px;
+  min-height: 34px;
+}
+.ryn .profile-editor .workspace-title {
+  font-size: 20px;
+}
+.ryn .profile-editor .workspace-form {
+  padding: 12px 30px 24px;
+}
+.ryn .profile-editor .actions {
+  background: @ryn_canvas;
+  padding: 16px 30px 20px;
+}
+.ryn .profile-editor .actions button {
+  min-height: 36px;
+  padding: 0 16px;
+}
+.ryn .profile-editor .agent-entry,
+.ryn .profile-editor .workspace-select button {
+  min-height: 40px;
+  font-size: 14px;
+}
+.ryn .profile-editor .workspace-select button {
+  padding: 0 12px;
+}
+.ryn .profile-agents .agent-choice {
+  min-height: 46px;
+  font-size: 14px;
+  font-weight: 500;
+  border-radius: 10px;
+}
+.ryn .profile-mode {
+  outline-style: none;
+  border: 1px solid @ryn_card_border;
+  border-radius: 10px;
+  padding: 14px 16px;
+  background: @ryn_card;
+}
+.ryn .profile-mode radio {
+  margin-right: 12px;
+  min-width: 14px;
+  min-height: 14px;
+  border-radius: 50%;
+  border: 1px solid @ryn_radio;
+  background: @ryn_card;
+  box-shadow: none;
+  -gtk-icon-source: none;
+}
+.ryn .profile-mode:checked radio {
+  background: @ryn_primary;
+  border-color: @ryn_primary;
+  box-shadow: inset 0 0 0 3px @ryn_card;
+}
+.ryn .profile-editor .agent-choice:not(:checked):hover,
+.ryn .profile-mode:hover {
+  background: @ryn_card_hover;
+  border-color: @ryn_card_edge;
+}
+.ryn .profile-mode:checked {
+  background: @ryn_selection;
+  border-color: @ryn_selection_edge;
+}
+.ryn .profile-mode-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+.ryn .profile-mode:checked .profile-mode-title {
+  color: @ryn_link;
+}
+.ryn .profile-links {
+  border-top: 1px solid @ryn_divider;
+  padding-top: 8px;
+}
+.ryn .profile-link {
+  padding: 0 6px;
+  min-height: 42px;
+}
+.ryn .profile-link:hover .glyph,
+.ryn .profile-link:hover .section {
+  color: @ryn_link;
+}
 popover.ryn-choices {
   padding: 6px;
   color: @ryn_text;
