@@ -156,9 +156,13 @@ impl App {
         settings
             .close
             .connect_clicked(clone!(@weak app => move |_| app.close_settings()));
-        settings
-            .modal
-            .connect_dismiss(clone!(@weak app => move || app.close_settings()));
+        settings.modal.connect_dismiss(clone!(@weak app => move || {
+            let settings = &app.ui.settings;
+            if settings.modal.is_open() && settings.profiles.page.is_sensitive()
+                && settings.workspace.draft.can_dismiss(&app.ui.window) {
+                app.close_settings();
+            }
+        }));
         ui.shell
             .connect_clicked(clone!(@weak app => move |_| app.open_shell()));
         ui.window.connect_key_press_event(
@@ -394,6 +398,7 @@ impl App {
             return;
         }
         self.ui.settings.modal.close();
+        self.ui.settings.workspace.draft.clear();
         self.ui.settings.profiles.cancel_edit();
         self.ui.settings.profiles.clear_login();
         if self.ui.pages.visible_child().as_ref() == Some(self.ui.main_setup.upcast_ref()) {

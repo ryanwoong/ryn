@@ -17,6 +17,7 @@ pub struct Panel {
     pub dialog: Box,
     pub body: Box,
     pub actions: Box,
+    pub draft: Rc<crate::modal::Draft>,
 }
 
 impl Panel {
@@ -24,7 +25,7 @@ impl Panel {
         let dialog = styled(Box::new(Vertical, 0), "record-dialog");
         dialog.set_size_request(width, -1);
         dialog.set_margin(20);
-        attach_dialog(parent, &dialog);
+        let draft = attach_dialog(parent, &dialog);
         if let Some(a) = dialog.accessible() {
             a.set_role(gtk::atk::Role::Dialog);
             a.set_name(title);
@@ -47,6 +48,7 @@ impl Panel {
             dialog,
             body,
             actions,
+            draft,
         }
     }
 
@@ -141,6 +143,13 @@ pub fn confirm(parent: &impl IsA<Widget>, message: &str, action: &str) -> bool {
     panel.dialog.style_context().add_class("confirmation");
     panel.message(message, 0);
     panel.prompt(action, "Cancel", "destructive")
+}
+
+pub fn discard_changes(parent: &impl IsA<Widget>) -> bool {
+    let panel = Panel::new(parent, Icon::Alert, "Are you sure?", 352);
+    panel.dialog.style_context().add_class("confirmation");
+    panel.message("Closing will discard your unsaved changes.", 0);
+    panel.prompt("Discard changes", "Keep editing", "destructive")
 }
 
 pub fn restore_error(parent: &impl IsA<Widget>, message: &str) {

@@ -440,6 +440,7 @@ impl Section {
 
 pub struct SettingsPanel {
     pub page: Box,
+    pub draft: crate::modal::Draft,
     links: Vec<(Section, gtk::RadioButton)>,
     current: std::cell::Cell<Section>,
     content: Box,
@@ -477,6 +478,7 @@ impl SettingsPanel {
         Self {
             page,
             links,
+            draft: Default::default(),
             content,
             current: std::cell::Cell::new(sections[0]),
         }
@@ -559,6 +561,7 @@ impl App {
 
     pub fn settings_page(self: &Rc<Self>, section: Section, target: &str) {
         let panel = self.settings_panel(section);
+        panel.draft.clear();
         if panel.current.replace(section) == Servers {
             self.ui.settings.bridge.detach();
         }
@@ -632,8 +635,10 @@ impl App {
     fn save_button(
         self: &Rc<Self>,
         header: &Box,
+        fields: &impl IsA<gtk::Widget>,
         apply: impl Fn(&mut Workspace) -> Result<()> + 'static,
     ) {
+        self.ui.settings.workspace.draft.track(fields);
         let b = primary(header, "Save changes");
         let app = self;
         b.connect_clicked(clone!(@weak app => move |b| {
@@ -644,6 +649,7 @@ impl App {
             };
             match save() {
                 Ok(()) => {
+                    app.ui.settings.workspace.draft.mark_saved();
                     b.set_label("✓ Saved");
                     glib::timeout_add_local_once(
                         std::time::Duration::from_millis(1300),
@@ -707,7 +713,7 @@ impl App {
         form.add(&tasks);
         let perms = Permissions::new(form, &w.permissions, true);
         let weak = Rc::downgrade(self);
-        self.save_button(header, move |w| {
+        self.save_button(header, form, move |w| {
             if w.profile != pick(&profile) || w.model != model.text().trim() {
                 w.reasoning = None;
             }
@@ -764,7 +770,7 @@ impl App {
             form,
             "These limits apply to Ryn’s context and handovers. External harnesses manage their own windows. Chat history is kept locally even when memory is off.",
         );
-        self.save_button(header, move |w| {
+        self.save_button(header, form, move |w| {
             let number = |e: &Entry| {
                 e.text()
                     .trim()
@@ -856,7 +862,7 @@ impl App {
                 )
             })
             .collect::<Vec<_>>();
-        self.save_button(header, move |w| {
+        self.save_button(header, form, move |w| {
             let project = Project {
                 profile: pick(&profile),
                 model: model.text().trim().into(),
@@ -930,7 +936,7 @@ impl App {
             c.connect_changed(move |_| update());
         }
         global.buffer().unwrap().connect_changed(move |_| update());
-        self.save_button(header, move |w| {
+        self.save_button(header, &global.clone(), move |w| {
             w.global = content(&global);
             Ok(())
         });

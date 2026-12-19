@@ -15,7 +15,9 @@ On startup, **Home** lists only projects you have added. Press **Ctrl + Shift + 
 
 Click a project folder in Home or the sidebar to collapse or expand its sidebar list of chats and terminals. Your current session stays open. Click a session to switch to it, or click **+** beside a project to choose **Open terminal** or start a chat with an allowed agent profile. If the project overrides its default profile’s model, choose **Project default** to use that model. The sidebar **+** appears on hover. Use the × on a Home row to remove its saved path. Files, active sessions and agent history stay intact.
 
-Confirmations, approvals, alerts, editors and file pickers open inside the main window. In a picker, use **Ctrl + L** to enter a path, **Ctrl + F** to filter the current folder, **Ctrl + H** to show hidden items and **Alt + ↑** to go up a directory. Double-click a folder to open it. Select a folder once to choose it, or leave the selection empty to use the current folder. Press **Esc** to cancel.
+Confirmations, approvals, alerts, editors and file pickers open inside the main window. Click the blurred area to dismiss the topmost dialog. If an editor or Settings has unsaved changes, choose **Keep editing** or **Discard changes**. Clicking outside that confirmation keeps your draft.
+
+In a picker, use **Ctrl + L** to enter a path, **Ctrl + F** to filter the current folder, **Ctrl + H** to show hidden items and **Alt + ↑** to go up a directory. Double-click a folder to open it. Select a folder once to choose it, or leave the selection empty to use the current folder. Press **Esc** to cancel.
 
 ryn starts in light mode. In **Settings → General**, choose **Light**, **Dark** or **System**. System follows the desktop color scheme through the Settings portal and falls back to the GTK theme detected at startup. The title bar button switches to an explicit light or dark preference. Open chat terminals update immediately.
 
@@ -91,7 +93,7 @@ Open **Settings → Agents → Agent profiles → Add profile** or click **+** b
 - Choose **Custom** under **Configuration** to change how Codex or Claude starts while keeping chat capture. For direct terminal chats, ryn adds `--no-daemon` to Codex and `--session-id <uuid>` to Claude.
 - Choose **Custom** under **Agent** for another program or wrapper. ryn launches it in a project terminal with the arguments you specify. These sessions have no chat capture. An optional config folder sets `XDG_CONFIG_HOME`.
 
-Right-click a project to start a chat with a specific profile, open a terminal in that folder or edit **Project defaults**. Choose the model and effort in a managed chat or use the CLI’s own controls in a terminal chat. Drag the main title bar to move the window. Dialogs open centered over a blurred background and have no drag handles. Escape or a click outside closes Settings and discards unsaved edits.
+Right-click a project to start a chat with a specific profile, open a terminal in that folder or edit **Project defaults**. Choose the model and effort in a managed chat or use the CLI’s own controls in a terminal chat. Drag the main title bar to move the window. Dialogs open centered over a blurred background and have no drag handles.
 
 ### Custom configuration
 

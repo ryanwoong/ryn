@@ -156,6 +156,10 @@ impl Editor {
         panel.body.pack_start(&scroll, true, true, 0);
         let save = panel.action("start", save_label);
         panel.dismiss("Cancel");
+        let draft = panel.draft;
+        panel
+            .dialog
+            .connect_show(clone!(@weak form => move |_| draft.track(&form)));
         Self {
             dialog: panel.dialog,
             form,

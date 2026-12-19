@@ -149,6 +149,21 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     assert!(provider.is_sensitive());
     assert!(!editor.is_sensitive());
     assert!(fill(provider.upcast_ref(), "Strata", "Draft server"));
+    let window = &app.ui.window;
+    glib::idle_add_local_once(clone!(@weak window => move || {
+        let confirm = record_editor("Are you sure?");
+        assert!(has_label(&dialog_focus(&confirm), "Keep editing"));
+        click_backdrop(&window, true);
+    }));
+    click_backdrop(window, false);
+    assert!(provider.is_sensitive());
+    assert!(!editor.is_sensitive());
+    assert_eq!(
+        find_widget::<gtk::Entry>(provider.upcast_ref())
+            .unwrap()
+            .text(),
+        "Draft server"
+    );
     assert!(fill(
         provider.upcast_ref(),
         "http://127.0.0.1:8080/v1",
@@ -181,7 +196,11 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     assert!(click_label(editor.upcast_ref(), "draft_tools"));
     assert_eq!(selected.active_text().as_deref(), Some("Draft server"));
     assert_eq!(name.text(), "Draft");
-    assert!(click_label(editor.upcast_ref(), "Cancel"));
+    glib::idle_add_local_once(|| {
+        let confirm = record_editor("Are you sure?");
+        assert!(click_label(confirm.upcast_ref(), "Discard changes"));
+    });
+    click_backdrop(window, true);
     wait_for(|| !editor.is_visible());
     assert!(app.agents.borrow().is_empty());
     app.key_press(gdk::keys::constants::Escape, gdk::ModifierType::empty());
@@ -191,6 +210,23 @@ fn four_interactive_terminals_keep_separate_working_directories() {
         Some(plus.upcast_ref())
     );
     assert!(!config.join("profiles.json").exists());
+
+    app.ui.preferences.emit_clicked();
+    let workspace = settings.workspace.page.upcast_ref();
+    assert!(fill(workspace, "Use profile model", "temporary"));
+    glib::idle_add_local_once(|| {
+        let confirm = record_editor("Are you sure?");
+        assert!(click_label(confirm.upcast_ref(), "Keep editing"));
+    });
+    click_backdrop(window, false);
+    assert!(settings.modal.is_open());
+    assert_eq!(
+        find_widget::<gtk::Entry>(workspace).unwrap().text(),
+        "temporary"
+    );
+    assert!(fill(workspace, "Use profile model", ""));
+    click_backdrop(window, true);
+    assert!(!settings.modal.is_open());
 
     app.ui.preferences.emit_clicked();
     assert_eq!(settings.tabs.page_num(&settings.workspace.page), Some(0));
@@ -603,12 +639,14 @@ fn custom_panels(app: &Rc<App>) {
         Some(folder)
     );
 
-    glib::idle_add_local_once(|| {
-        assert!(click_label(
-            record_editor("Add project").upcast_ref(),
-            "Cancel"
-        ));
-    });
+    let window = &app.ui.window;
+    glib::idle_add_local_once(clone!(@weak window => move || {
+        let picker = record_editor("Add project");
+        assert!(fill(picker.upcast_ref(), "Filter this folder", "temporary"));
+        backdrop_gesture(&window, false, 100.);
+        assert!(picker.is_visible());
+        click_backdrop(&window, false);
+    }));
     app.choose();
     assert!(app.project_links.borrow().is_empty());
 }
@@ -621,6 +659,40 @@ fn has_dialog_backdrop(window: &gtk::Window) -> bool {
         .children()
         .iter()
         .any(|child| child.style_context().has_class("dialog-backdrop") && child.is_visible())
+}
+
+fn click_backdrop(window: &gtk::Window, header: bool) {
+    backdrop_gesture(window, header, 0.);
+}
+
+fn backdrop_gesture(window: &gtk::Window, header: bool, distance: f64) {
+    let layer = if header {
+        window.titlebar()
+    } else {
+        window.child()
+    };
+    let backdrop = layer
+        .and_downcast::<gtk::Overlay>()
+        .unwrap()
+        .children()
+        .into_iter()
+        .rev()
+        .find(|w| w.is::<gtk::DrawingArea>() && w.is_visible() && w.is_sensitive())
+        .unwrap();
+    for (signal, kind, x) in [
+        ("button-press-event", gdk::EventType::ButtonPress, 0.),
+        (
+            "button-release-event",
+            gdk::EventType::ButtonRelease,
+            distance,
+        ),
+    ] {
+        let mut event = gdk::Event::new(kind);
+        let button = event.downcast_mut::<gdk::EventButton>().unwrap().as_mut();
+        button.button = 1;
+        button.x_root = x;
+        assert!(backdrop.emit_by_name::<bool>(signal, &[&event]));
+    }
 }
 
 fn dialog_focus(dialog: &gtk::Box) -> gtk::Widget {
@@ -1237,7 +1309,8 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     assert!(click_label(page.upcast_ref(), "Restore default"));
     assert!(click_label(page.upcast_ref(), "Orchestrator"));
     assert!(click_label(page.upcast_ref(), "Save changes"));
-    app.close_settings();
+    click_backdrop(&app.ui.window, false);
+    assert!(!app.ui.settings.modal.is_open());
     let saved = Workspace::load(&app.config).unwrap();
     assert_eq!(saved.model, "switched");
     assert_eq!(saved.reasoning, None);

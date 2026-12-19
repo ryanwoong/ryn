@@ -34,6 +34,67 @@ fn connect_backdrop_click(widget: &DrawingArea, click: impl Fn() + 'static) {
     });
 }
 
+#[derive(Default)]
+pub struct Draft {
+    form: glib::WeakRef<Widget>,
+    original: RefCell<Vec<String>>,
+}
+
+impl Draft {
+    pub fn track(&self, form: &impl IsA<Widget>) {
+        self.form.set(Some(form.as_ref()));
+        self.mark_saved();
+    }
+
+    pub fn mark_saved(&self) {
+        self.original.replace(self.values());
+    }
+
+    pub fn clear(&self) {
+        self.form.set(None);
+        self.original.borrow_mut().clear();
+    }
+
+    fn values(&self) -> Vec<String> {
+        fn collect(widget: &Widget, values: &mut Vec<String>) {
+            if let Some(entry) = widget.downcast_ref::<gtk::Entry>() {
+                values.push(entry.text().into());
+            } else if let Some(view) = widget.downcast_ref::<gtk::TextView>() {
+                if view.is_editable()
+                    && let Some(buffer) = view.buffer()
+                {
+                    values.push(
+                        buffer
+                            .text(&buffer.start_iter(), &buffer.end_iter(), true)
+                            .unwrap_or_default()
+                            .into(),
+                    );
+                }
+            } else if let Some(combo) = widget.downcast_ref::<gtk::ComboBoxText>() {
+                values.push(combo.active_id().unwrap_or_default().into());
+            } else if let Some(check) = widget.downcast_ref::<gtk::CheckButton>() {
+                values.push(check.is_active().to_string());
+            } else if let Some(switch) = widget.downcast_ref::<gtk::Switch>() {
+                values.push(switch.is_active().to_string());
+            } else if let Some(container) = widget.downcast_ref::<gtk::Container>() {
+                for child in container.children() {
+                    collect(&child, values);
+                }
+            }
+        }
+        let mut values = Vec::new();
+        if let Some(form) = self.form.upgrade() {
+            collect(&form, &mut values);
+        }
+        values
+    }
+
+    pub fn can_dismiss(&self, parent: &impl IsA<Widget>) -> bool {
+        let changed = self.values() != *self.original.borrow();
+        !changed || crate::dialogs::discard_changes(parent)
+    }
+}
+
 fn blurred_snapshot(layer: &Overlay, area: &DrawingArea) -> Option<ImageSurface> {
     let w = layer.allocated_width();
     let h = layer.allocated_height();
@@ -122,11 +183,12 @@ pub fn active_dialog(window: &Window) -> Option<gtk::Box> {
         .and_downcast()
 }
 
-pub fn attach_dialog(parent: &impl IsA<Widget>, dialog: &gtk::Box) {
+pub fn attach_dialog(parent: &impl IsA<Widget>, dialog: &gtk::Box) -> Rc<Draft> {
     let window = parent.toplevel().and_downcast::<Window>().unwrap();
+    let draft = Rc::new(Draft::default());
     dialog.set_halign(Align::Center);
     dialog.set_valign(Align::Center);
-    dialog.connect_show(clone!(@weak window => move |dialog| {
+    dialog.connect_show(clone!(@weak window, @strong draft => move |dialog| {
         let body = window.child().and_downcast::<Overlay>().unwrap();
         let header = window.titlebar().and_downcast::<Overlay>().unwrap();
         let focus = window.focused_widget().map(|widget| widget.downgrade());
@@ -140,6 +202,11 @@ pub fn attach_dialog(parent: &impl IsA<Widget>, dialog: &gtk::Box) {
             }
             let backdrop = Backdrop::new(layer);
             backdrop.area.style_context().add_class("dialog-backdrop");
+            connect_backdrop_click(&backdrop.area, clone!(@weak dialog, @strong draft => move || {
+                if dialog.is_sensitive() && draft.can_dismiss(&dialog) {
+                    dialog.hide();
+                }
+            }));
             backdrop.fade.show(true);
             dialog.connect_hide(clone!(@weak layer => move |_| layer.remove(&backdrop.area)));
         }
@@ -155,6 +222,7 @@ pub fn attach_dialog(parent: &impl IsA<Widget>, dialog: &gtk::Box) {
         }));
         dialog.child_focus(gtk::DirectionType::TabForward);
     }));
+    draft
 }
 
 pub struct Modal {
