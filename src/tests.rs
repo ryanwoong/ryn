@@ -68,6 +68,39 @@ fn click_label(widget: &gtk::Widget, text: &str) -> bool {
     true
 }
 
+fn session_action(row: &gtk::Box, action: &str) {
+    assert_eq!(row.children().len(), 1);
+    let open = row.children().pop().unwrap();
+    let mut event = gdk::Event::new(gdk::EventType::ButtonPress);
+    event
+        .downcast_mut::<gdk::EventButton>()
+        .unwrap()
+        .as_mut()
+        .button = 3;
+    assert!(open.emit_by_name::<bool>("button-press-event", &[&event]));
+    let menu = gtk::grab_get_current().unwrap();
+    assert!(has_label(&menu, "Rename"));
+    assert!(has_label(&menu, "Archive"));
+    assert!(click_label(&menu, action));
+    wait_for(|| !menu.is_mapped());
+}
+
+fn rename_session(row: &gtk::Box, name: &str) {
+    session_action(row, "Rename");
+    let editor = record_editor("Rename session");
+    let input = find_widget::<gtk::TextView>(editor.upcast_ref()).unwrap();
+    let save = labeled_button(editor.upcast_ref(), "Save").unwrap();
+    assert!(!save.is_sensitive());
+    let buffer = input.buffer().unwrap();
+    buffer.set_text("  ");
+    assert!(!save.is_sensitive());
+    buffer.set_text(name);
+    assert!(save.is_sensitive());
+    save.emit_clicked();
+    assert!(!editor.is_visible());
+    assert!(has_label(row.upcast_ref(), name));
+}
+
 fn fill(widget: &gtk::Widget, placeholder: &str, value: &str) -> bool {
     if let Some(entry) = widget.downcast_ref::<gtk::Entry>()
         && entry.placeholder_text().as_deref() == Some(placeholder)
@@ -432,6 +465,8 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     app.ui.theme_switch.emit_clicked();
     assert_eq!(app.theme.get(), Theme::Dark);
     assert_eq!(theme::Appearance::load(&config), theme::Appearance::Dark);
+    let secondary = app.sessions.borrow()[3].row.clone();
+    rename_session(&secondary, "Review notes");
     for session in app.sessions.borrow().iter().rev() {
         app.show_session(session.id);
         assert!(session.page.is_child_visible());
@@ -468,6 +503,14 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     let history = history::History::open(&app.data).unwrap();
     let chats = history.list().unwrap();
     assert_eq!(chats.len(), 2);
+    let secondary = chats
+        .iter()
+        .find(|chat| chat.profile == "Secondary")
+        .unwrap();
+    assert_eq!(
+        history.title(&secondary.id).unwrap().as_deref(),
+        Some("Review notes")
+    );
     assert_eq!(app.saved_rows.borrow().len(), 2);
     app.show_archive();
     assert!(has_label(
@@ -485,10 +528,7 @@ fn four_interactive_terminals_keep_separate_working_directories() {
                 let prompt = record_editor("Archive chat");
                 assert!(click_label(prompt.upcast_ref(), action));
             });
-            row.children()[1]
-                .downcast_ref::<gtk::Button>()
-                .unwrap()
-                .emit_clicked();
+            session_action(&row, "Archive");
             assert_eq!(
                 app.saved_rows.borrow().contains_key(&chat.id),
                 action == "Cancel"
@@ -499,7 +539,7 @@ fn four_interactive_terminals_keep_separate_working_directories() {
             if chat.profile == "Work" {
                 "Work #2"
             } else {
-                "Secondary #4"
+                "Review notes"
             }
         );
     }
@@ -600,7 +640,7 @@ fn four_interactive_terminals_keep_separate_working_directories() {
         );
     }
     assert!(!has_label(archive, "Work #2"));
-    assert!(has_label(archive, "Secondary #4"));
+    assert!(has_label(archive, "Review notes"));
     app.go_home();
     assert!(app.ui.landing.page.is_child_visible());
     assert!(!app.ui.project_crumb.is_visible());
@@ -1345,6 +1385,43 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     let archive = app.ui.archive.upcast_ref();
     assert!(!has_label(archive, "/ryn-worker Test assignment"));
     app.focus_chat(&worker);
+    session_action(&worker.row, "Rename");
+    let editor = record_editor("Rename session");
+    let input = find_widget::<gtk::TextView>(editor.upcast_ref()).unwrap();
+    assert_eq!(preferences::content(&input), "ryn local");
+    input.buffer().unwrap().set_text("Unfinished name");
+    for exit in ["Cancel", "Escape", "Backdrop", "Close"] {
+        glib::idle_add_local_once(move || {
+            let prompt = record_editor("Are you sure?");
+            let action = if exit == "Close" {
+                "Discard changes"
+            } else {
+                "Keep editing"
+            };
+            assert!(click_label(prompt.upcast_ref(), action));
+        });
+        match exit {
+            "Cancel" => assert!(click_label(editor.upcast_ref(), "Cancel")),
+            "Escape" => {
+                app.key_press(gdk::keys::constants::Escape, gdk::ModifierType::empty());
+            }
+            "Backdrop" => click_backdrop(&app.ui.window, false),
+            _ => find_widget::<gtk::Button>(editor.upcast_ref())
+                .unwrap()
+                .emit_clicked(),
+        }
+        assert_eq!(editor.is_visible(), exit != "Close");
+        assert_eq!(preferences::content(&input), "Unfinished name");
+    }
+    assert!(has_label(worker.row.upcast_ref(), "ryn local"));
+    rename_session(&worker.row, "Check files");
+    assert_eq!(app.ui.page_title.text(), "Check files");
+    assert_eq!(worker.selected_agent().name, "ryn local");
+    assert_eq!(
+        db.title(&worker.id).unwrap().as_deref(),
+        Some("Check files")
+    );
+    assert_eq!(db.read(&worker.id).unwrap(), messages);
     glib::idle_add_local_once(|| {
         let prompt = record_editor("Archive chat");
         assert!(has_label(&dialog_focus(&prompt), "Cancel"));
@@ -1361,14 +1438,11 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     let restarted = App::new(app.config.clone(), app.data.clone());
     assert!(!restarted.saved_rows.borrow().contains_key(&worker.id));
     restarted.show_archive();
-    assert!(has_label(
-        restarted.ui.archive.upcast_ref(),
-        "/ryn-worker Test assignment"
-    ));
+    assert!(has_label(restarted.ui.archive.upcast_ref(), "Check files"));
     restarted.ui.window.hide();
     drop(restarted);
     app.show_archive();
-    assert!(click_label(archive, "/ryn-worker Test assignment"));
+    assert!(click_label(archive, "Check files"));
     assert!(has_label(archive, "Work done"));
     assert!(click_label(archive, "Restore"));
     let restored = app.chats.borrow()[&worker.id].clone();
@@ -1377,11 +1451,10 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     let row = restarted.saved_rows.borrow()[&worker.id].clone();
     assert_session_folder(&row, &folder_name(folder));
     restarted.show_archive();
-    assert!(!has_label(
-        restarted.ui.archive.upcast_ref(),
-        "/ryn-worker Test assignment"
-    ));
-    assert!(click_label(row.upcast_ref(), "/ryn-worker Test assignment"));
+    assert!(!has_label(restarted.ui.archive.upcast_ref(), "Check files"));
+    rename_session(&row, "Project review");
+    assert!(click_label(row.upcast_ref(), "Project review"));
+    assert_eq!(restarted.ui.page_title.text(), "Project review");
     assert!(!restarted.saved_rows.borrow().contains_key(&worker.id));
     let resumed = restarted.chats.borrow()[&worker.id].clone();
     assert!(resumed.page.is_child_visible());

@@ -31,6 +31,7 @@ pub struct Chat {
     profile: gtk::Button,
     profile_name: gtk::Label,
     sidebar_name: gtk::Label,
+    title: RefCell<Option<String>>,
     placeholder: gtk::Label,
     selector: Rc<Selector>,
     status: gtk::Label,
@@ -73,7 +74,8 @@ impl Chat {
     fn update_profile_name(&self) {
         let name = &self.agent.borrow().name;
         self.profile_name.set_text(name);
-        self.sidebar_name.set_text(name);
+        self.sidebar_name
+            .set_text(self.title.borrow().as_deref().unwrap_or(name));
         self.placeholder
             .set_text(&format!("Message {name}…   / for commands"));
         let details = format!("Change profile · {name}");
@@ -401,13 +403,17 @@ impl App {
             return Err("Choose Codex, Claude or Ryn Native for a managed chat.".into());
         }
         let previous = self.chats.borrow().get(id).cloned();
-        if let Some(c) = previous {
+        if let Some(ref c) = previous {
             if c.busy() || c.selected_agent() == agent {
-                return Ok(c);
+                return Ok(c.clone());
             }
-            self.dismiss_chat(&c);
+            self.dismiss_chat(c);
         }
         let db = History::open(&self.data)?;
+        let title = match previous {
+            Some(c) => c.title.borrow().clone(),
+            None => db.title(id)?,
+        };
         let page = styled(gtk::Box::new(Vertical, 12), "chat-page");
         if id != MAIN {
             page.style_context().add_class("project-chat");
@@ -450,8 +456,7 @@ impl App {
         let sidebar_status = label("", "session-status");
         sidebar_status.set_max_width_chars(9);
         sidebar_status.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        let (row, open, close, sidebar_name) =
-            crate::view::session_row(agent.kind, "", &sidebar_status);
+        let (row, open, sidebar_name) = crate::view::session_row(agent.kind, "", &sidebar_status);
         let c = Rc::new(Chat {
             id: id.into(),
             folder,
@@ -462,6 +467,7 @@ impl App {
             profile,
             profile_name,
             sidebar_name,
+            title: RefCell::new(title),
             placeholder,
             selector,
             status,
@@ -490,7 +496,13 @@ impl App {
                 app.profile_menu(button, Some(&c));
             }));
         open.connect_clicked(clone!(@weak app,@weak c=>move |_|app.focus_chat(&c)));
-        close.connect_clicked(clone!(@weak app, @weak c => move |_| app.end_chat(&c)));
+        crate::dialogs::session_menu(
+            &open,
+            &c.sidebar_name,
+            true,
+            clone!(@weak app, @weak c => @default-return Err("Session closed.".into()), move |name| app.rename_chat(&c, name)),
+            clone!(@weak app, @weak c => move || app.end_chat(&c)),
+        );
         c.selector.connect(app, &c);
         Picker::connect(app, &c);
         c.send
@@ -526,6 +538,15 @@ impl App {
         self.chats.borrow_mut().insert(id.into(), c.clone());
         Ok(c)
     }
+    fn rename_chat(&self, c: &Chat, title: &str) -> Result<()> {
+        History::open(&self.data)?.rename(&c.id, title)?;
+        c.title.replace(Some(title.into()));
+        if self.ui.pages.visible_child().as_ref() == Some(c.page.upcast_ref()) {
+            self.ui.page_title.set_text(title);
+        }
+        Ok(())
+    }
+
     pub fn end_chat(self: &Rc<Self>, c: &Chat) {
         let Some(folder) = &c.folder else { return };
         if c.busy() {
@@ -739,6 +760,11 @@ impl App {
              effort=excluded.effort, remote=excluded.remote, state='Working'",
             &[&c.id, &agent.id, &agent.options.model, &agent.options.reasoning, &remote, if c.delegated { "1" } else { "0" }],
         )?;
+        if pos == 1
+            && let Some(title) = c.title.borrow().as_deref()
+        {
+            db.rename(&c.id, title)?;
+        }
         let (send, rx) = async_channel::bounded(64);
         let (cancel, stop) = oneshot::channel();
         c.running.replace(Some(cancel));

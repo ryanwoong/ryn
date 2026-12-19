@@ -37,7 +37,7 @@ impl Panel {
         caption.set_max_width_chars(42);
         heading.pack_start(&caption, true, true, 0);
         let close = tool(Icon::Close, "Close");
-        close.connect_clicked(clone!(@weak dialog=>move |_|dialog.hide()));
+        close.connect_clicked(clone!(@weak dialog=>move |_|crate::modal::dismiss_dialog(&dialog)));
         heading.add(&close);
         let body = Box::new(Vertical, 0);
         let actions = styled(Box::new(Horizontal, 8), "actions");
@@ -61,7 +61,7 @@ impl Panel {
     pub fn dismiss(&self, title: &str) -> Button {
         let b = self.action("cancel", title);
         let dialog = &self.dialog;
-        b.connect_clicked(clone!(@weak dialog=>move |_|dialog.hide()));
+        b.connect_clicked(clone!(@weak dialog=>move |_|crate::modal::dismiss_dialog(&dialog)));
         b
     }
 
@@ -157,6 +157,94 @@ pub fn restore_error(parent: &impl IsA<Widget>, message: &str) {
     panel.dialog.style_context().add_class("confirmation");
     panel.message(message, 0);
     panel.wait(&panel.dismiss("Close"));
+}
+
+fn rename_session(
+    parent: &impl IsA<Widget>,
+    title: &str,
+    save: impl Fn(&str) -> Result<(), String> + 'static,
+) {
+    let panel = Panel::new(parent, Icon::Edit, "Rename session", 420);
+    let form = styled(Box::new(Vertical, 8), "workspace-form");
+    let input = crate::preferences::text(&form, "Session name", title);
+    input.set_accepts_tab(false);
+    let buffer = input.buffer().unwrap();
+    let error = label("", "error");
+    error.set_no_show_all(true);
+    error.set_line_wrap(true);
+    error.set_max_width_chars(43);
+    form.add(&error);
+    panel.body.add(&form);
+    let apply = panel.action("start", "Save");
+    panel.dismiss("Cancel");
+    let dialog = &panel.dialog;
+    panel.draft.track(&input);
+    crate::modal::guard_dismissal(dialog, &panel.draft);
+    let original = title.to_owned();
+    let session_name = |view: &gtk::TextView| {
+        crate::preferences::content(view)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    apply.set_sensitive(false);
+    buffer.connect_changed(clone!(@weak input, @weak apply, @weak error => move |_| {
+        let name = session_name(&input);
+        apply.set_sensitive(!name.is_empty() && name != original);
+        error.hide();
+    }));
+    apply.connect_clicked(clone!(@weak dialog, @weak input, @weak error => move |_| {
+        let name = session_name(&input);
+        if name.is_empty() {
+            return;
+        }
+        match save(&name) {
+            Ok(()) => dialog.hide(),
+            Err(message) => {
+                error.set_text(&message);
+                error.show();
+            }
+        }
+    }));
+    dialog.show_all();
+    input.grab_focus();
+    buffer.select_range(&buffer.start_iter(), &buffer.end_iter());
+}
+
+pub fn session_menu(
+    button: &Button,
+    caption: &gtk::Label,
+    can_archive: bool,
+    rename: impl Fn(&str) -> Result<(), String> + 'static,
+    finish: impl Fn() + 'static,
+) {
+    let rename = Rc::new(rename);
+    let finish = Rc::new(finish);
+    button.connect_popup_menu(clone!(@weak caption => @default-return false, move |button| {
+        let menu = Choices::new(button);
+        menu.popup.set_position(gtk::PositionType::Right);
+        menu.add(Icon::Edit, "Rename")
+            .connect_clicked(clone!(@strong rename, @weak caption => move |_| {
+                rename_session(&caption, &caption.text(), clone!(@strong rename, @weak caption => @default-return Err("Session closed.".into()), move |name| {
+                    rename(name)?;
+                    caption.set_text(name);
+                    Ok(())
+                }));
+            }));
+        let (icon, action) = if can_archive { (Icon::Archive, "Archive") } else { (Icon::Close, "End session") };
+        menu.add(icon, action)
+            .connect_clicked(clone!(@strong finish => move |_| finish()));
+        menu.open();
+        true
+    }));
+    button.connect_button_press_event(|button, event| {
+        if event.button() == 3 {
+            button.emit_by_name::<bool>("popup-menu", &[]);
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
 }
 
 pub fn archive_chat(parent: &impl IsA<Widget>, message: &str) -> bool {

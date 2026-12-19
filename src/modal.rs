@@ -183,6 +183,29 @@ pub fn active_dialog(window: &Window) -> Option<gtk::Box> {
         .and_downcast()
 }
 
+pub fn dismiss_dialog(dialog: &gtk::Box) {
+    if !dialog.is_sensitive() {
+        return;
+    }
+    if let Some(actions) = dialog.action_group("draft") {
+        actions.activate_action("dismiss", None);
+    } else {
+        dialog.hide();
+    }
+}
+
+pub fn guard_dismissal(dialog: &gtk::Box, draft: &Rc<Draft>) {
+    let actions = gtk::gio::SimpleActionGroup::new();
+    let dismiss = gtk::gio::SimpleAction::new("dismiss", None);
+    dismiss.connect_activate(clone!(@weak dialog, @strong draft => move |_, _| {
+        if draft.can_dismiss(&dialog) {
+            dialog.hide();
+        }
+    }));
+    actions.add_action(&dismiss);
+    dialog.insert_action_group("draft", Some(&actions));
+}
+
 pub fn attach_dialog(parent: &impl IsA<Widget>, dialog: &gtk::Box) -> Rc<Draft> {
     let window = parent.toplevel().and_downcast::<Window>().unwrap();
     let draft = Rc::new(Draft::default());

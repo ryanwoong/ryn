@@ -190,14 +190,9 @@ window.ryn decoration {
   background: transparent;
 }
 .ryn .session .open {
-  padding: 0 4px 0 8px;
+  padding: 0 8px;
   min-height: 28px;
   border-radius: 6px;
-}
-.ryn .session-close {
-  min-width: 28px;
-  min-height: 28px;
-  border-radius: 5px;
 }
 .ryn .session-name {
   font-size: 12px;

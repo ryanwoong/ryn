@@ -222,7 +222,7 @@ impl History {
     }
 
     pub fn tasks(&self) -> Result<Vec<Vec<String>>> {
-        self.0.query("SELECT chat,project_path,profile,state,substr((SELECT body FROM messages WHERE chat_id=chat ORDER BY position LIMIT 1),1,140) FROM ryn_runs JOIN chats ON chat=id WHERE delegated=1 AND chat!=? AND chat NOT IN (SELECT chat FROM archived_chats) ORDER BY updated_at DESC LIMIT 40",&[MAIN])
+        self.0.query("SELECT chat,project_path,profile,state,coalesce((SELECT title FROM chat_titles WHERE chat=chats.id), substr((SELECT body FROM messages WHERE chat_id=chat ORDER BY position LIMIT 1),1,140)) FROM ryn_runs JOIN chats ON chat=id WHERE delegated=1 AND chat!=? AND chat NOT IN (SELECT chat FROM archived_chats) ORDER BY updated_at DESC LIMIT 40",&[MAIN])
     }
 }
 

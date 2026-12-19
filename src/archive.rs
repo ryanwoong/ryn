@@ -72,7 +72,7 @@ impl App {
             } else {
                 &chat.title
             };
-            let (row, open, archive, caption) =
+            let (row, open, caption) =
                 crate::view::session_row(kind, title, &label("", "session-status"));
             let app = self;
             open.connect_clicked(clone!(@weak app, @strong chat => move |_| {
@@ -88,7 +88,21 @@ impl App {
                     app.read_chat(&chat);
                 }
             }));
-            archive.connect_clicked(clone!(@weak app, @strong chat, @weak caption => move |_| app.archive_saved(&chat, &caption.text())));
+            crate::dialogs::session_menu(
+                &open,
+                &caption,
+                true,
+                clone!(@weak app, @strong chat, @weak row => @default-return Err("Session closed.".into()), move |name| {
+                    if !History::open(&app.data)?.rename(&chat.id, name)? {
+                        return Err("The saved chat is no longer available.".into());
+                    }
+                    if row.style_context().has_class("selected") {
+                        app.ui.page_title.set_text(name);
+                    }
+                    Ok(())
+                }),
+                clone!(@weak app, @strong chat, @weak caption => move || app.archive_saved(&chat, &caption.text())),
+            );
             self.ui.landing.add_session(Path::new(&chat.folder), &row);
             self.saved_rows.borrow_mut().insert(chat.id.clone(), row);
         }
@@ -260,15 +274,17 @@ impl App {
     }
 
     fn read_chat(self: &Rc<Self>, chat: &Rc<Summary>) {
-        let messages = match History::open(&self.data).and_then(|db| db.read(&chat.id)) {
-            Ok(messages) => messages,
+        let (messages, title) = match History::open(&self.data)
+            .and_then(|db| Ok((db.read(&chat.id)?, db.title(&chat.id)?)))
+        {
+            Ok(data) => data,
             Err(e) => return self.error(&format!("Could not read saved chat ({e})")),
         };
-        let page = self.archive_page(if chat.archived {
+        let page = self.archive_page(title.as_deref().unwrap_or(if chat.archived {
             "Archived chat"
         } else {
             "Saved chat"
-        });
+        }));
         if !chat.archived {
             highlight(&self.ui.archive_button, false);
             if let Some(row) = self.saved_rows.borrow().get(&chat.id) {

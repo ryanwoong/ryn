@@ -10,7 +10,10 @@ use std::{
     fs,
     io::{BufRead, BufReader, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
     thread,
     time::Duration,
 };
@@ -278,13 +281,26 @@ pub struct Recorder {
     pub id: String,
     pub control: Sender<Option<i32>>,
     worker: Option<thread::JoinHandle<()>>,
+    pending_title: Arc<Mutex<Option<String>>>,
 }
 
 impl Recorder {
+    pub fn rename(&self, db: &History, title: &str) -> Result<(), String> {
+        let mut pending = self.pending_title.lock().unwrap();
+        *pending = if db.rename(&self.id, title)? {
+            None
+        } else {
+            Some(title.to_owned())
+        };
+        Ok(())
+    }
+
     pub fn start(mut capture: Capture, data: PathBuf) -> (Self, Receiver<String>) {
         let id = capture.chat.id.clone();
         let (control, rx) = mpsc::channel();
         let (status, updates) = mpsc::channel();
+        let pending_title = Arc::new(Mutex::new(None::<String>));
+        let pending = pending_title.clone();
         let worker = thread::spawn(move || {
             let Ok(Some(pid)) = rx.recv() else { return };
             let history = match History::open(&data) {
@@ -299,7 +315,17 @@ impl Recorder {
             let mut ticks = 0;
             let mut previous = String::new();
             loop {
-                let text = match capture.sync(&history, pid) {
+                let result = capture.sync(&history, pid).and_then(|changed| {
+                    if changed {
+                        let mut title = pending.lock().unwrap();
+                        if let Some(name) = title.as_deref() {
+                            history.rename(&capture.chat.id, name)?;
+                            title.take();
+                        }
+                    }
+                    Ok(changed)
+                });
+                let text = match result {
                     Ok(changed) => {
                         saved |= changed;
                         if saved {
@@ -338,6 +364,7 @@ impl Recorder {
                 id,
                 control,
                 worker: Some(worker),
+                pending_title,
             },
             updates,
         )

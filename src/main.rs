@@ -176,7 +176,7 @@ impl App {
         ui.window.connect_delete_event(
             clone!(@weak app => @default-return Propagation::Proceed, move |window,_| {
                 if let Some(dialog) = modal::active_dialog(window) {
-                    if dialog.is_sensitive() { dialog.hide(); }
+                    modal::dismiss_dialog(&dialog);
                     return Propagation::Stop;
                 }
                 let running = app.sessions.borrow().iter().any(|s| s.live.get())||app.chats.borrow().values().any(|c|c.busy());
@@ -195,9 +195,7 @@ impl App {
     ) -> Propagation {
         if let Some(dialog) = modal::active_dialog(&self.ui.window) {
             if key == gdk::keys::constants::Escape {
-                if dialog.is_sensitive() {
-                    dialog.hide();
-                }
+                modal::dismiss_dialog(&dialog);
                 return Propagation::Stop;
             }
             return Propagation::Proceed;
@@ -461,6 +459,33 @@ impl App {
         session.terminal.widget().grab_focus();
     }
 
+    fn rename_terminal(&self, id: usize, title: &str) -> Result<(), String> {
+        let mut sessions = self.sessions.borrow_mut();
+        let session = sessions
+            .iter_mut()
+            .find(|s| s.id == id)
+            .ok_or("Session closed.")?;
+        if let Some(recorder) = &session.recorder {
+            recorder.rename(&history::History::open(&self.data)?, title)?;
+        }
+        session.title = title.into();
+        if self.ui.pages.visible_child().as_ref() == Some(session.page.upcast_ref()) {
+            self.ui.page_title.set_text(title);
+        }
+        Ok(())
+    }
+
+    fn archive_terminal(self: &Rc<Self>, id: usize, title: &str) {
+        if dialogs::archive_chat(
+            &self.ui.window,
+            &format!(
+                "End {title} and archive its saved messages? Unsaved terminal output will be lost."
+            ),
+        ) {
+            self.remove_session(id, true);
+        }
+    }
+
     fn close(self: &Rc<Self>, id: usize) {
         let prompt = self
             .sessions
@@ -480,6 +505,10 @@ impl App {
         {
             return;
         }
+        self.remove_session(id, false);
+    }
+
+    fn remove_session(self: &Rc<Self>, id: usize, archive: bool) {
         let mut sessions = self.sessions.borrow_mut();
         let Some(index) = sessions.iter().position(|s| s.id == id) else {
             return;
@@ -497,7 +526,17 @@ impl App {
         drop(sessions);
         let recording = session.recorder.as_ref().map(|r| r.id.clone());
         drop(session);
-        if recording.is_some() {
+        if let Some(chat) = recording {
+            if archive
+                && let Err(e) = history::History::open(&self.data).and_then(|db| {
+                    if !db.recent(&chat, i64::MAX, 1)?.is_empty() {
+                        db.set_archived(&chat, true)?;
+                    }
+                    Ok(())
+                })
+            {
+                self.error(&format!("Could not archive chat ({e})"));
+            }
             self.load_saved_chats();
         }
         if self.ui.pages.visible_child().as_ref() == Some(self.ui.archive.upcast_ref()) {
@@ -669,17 +708,30 @@ impl App {
     ) {
         let id = self.sequence.get() + 1;
         self.sequence.set(id);
-        let title = format!("{} #{}", profile.name, id);
+        let mut title = format!("{} #{}", profile.name, id);
         let dot = label("●", "live");
         let pending = transitions::busy("");
         let state = gtk::Box::new(Horizontal, 0);
         state.add(&pending);
         state.add(&dot);
-        let (row, open, close, _) = view::session_row(profile.kind, &title, &state);
+        let (row, open, caption) = view::session_row(profile.kind, &title, &state);
         self.ui.landing.add_session(&folder, &row);
         let app = self;
         open.connect_clicked(clone!(@weak app => move |_|app.show_session(id)));
-        close.connect_clicked(clone!(@weak app => move |_|app.close(id)));
+        let recorded = capture.is_some();
+        dialogs::session_menu(
+            &open,
+            &caption,
+            recorded,
+            clone!(@weak app => @default-return Err("Session closed.".into()), move |name| app.rename_terminal(id, name)),
+            clone!(@weak app, @weak caption => move || {
+                if recorded {
+                    app.archive_terminal(id, &caption.text());
+                } else {
+                    app.close(id);
+                }
+            }),
+        );
         let page = styled(gtk::Box::new(Vertical, 8), "page");
         let terminal = Terminal::new(self.theme.get());
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
@@ -704,6 +756,13 @@ impl App {
             }));
             recorder
         });
+        if let Some(recorder) = &recorder
+            && let Ok(Some(name)) =
+                history::History::open(&self.data).and_then(|db| db.title(&recorder.id))
+        {
+            title = name;
+            caption.set_text(&title);
+        }
         let status = clipped("", "ended");
         status.set_no_show_all(true);
         page.add(&status);

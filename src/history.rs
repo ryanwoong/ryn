@@ -102,6 +102,13 @@ impl History {
             )",
             &[],
         )?;
+        db.query(
+            "CREATE TABLE IF NOT EXISTS chat_titles (
+                chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+                title TEXT NOT NULL
+            )",
+            &[],
+        )?;
         crate::memory::install(&db)?;
         Ok(Self(db))
     }
@@ -154,6 +161,23 @@ impl History {
         result
     }
 
+    pub fn title(&self, id: &str) -> Result<Option<String>, String> {
+        Ok(self
+            .0
+            .query("SELECT title FROM chat_titles WHERE chat=?", &[id])?
+            .pop()
+            .map(|mut row| row.remove(0)))
+    }
+
+    pub fn rename(&self, id: &str, title: &str) -> Result<bool, String> {
+        let rows = self.0.query(
+            "INSERT INTO chat_titles(chat,title) SELECT id,?2 FROM chats WHERE id=?1
+             ON CONFLICT(chat) DO UPDATE SET title=excluded.title RETURNING chat",
+            &[id, title],
+        )?;
+        Ok(!rows.is_empty())
+    }
+
     pub fn set_archived(&self, id: &str, archived: bool) -> Result<(), String> {
         let sql = if archived {
             "INSERT INTO archived_chats(chat) VALUES(?) ON CONFLICT DO NOTHING"
@@ -167,13 +191,14 @@ impl History {
     pub fn list(&self) -> Result<Vec<Summary>, String> {
         let rows = self.0.query(
             "SELECT id, project_path, profile,
-            (SELECT substr(body,1,120) FROM messages WHERE chat_id=chats.id ORDER BY position LIMIT 1),
+            coalesce(n.title, (SELECT substr(body,1,120) FROM messages WHERE chat_id=chats.id ORDER BY position LIMIT 1)),
             strftime('%Y-%m-%d  %H:%M',updated_at,'unixepoch','localtime'),
             r.chat IS NOT NULL, provider_session_id,
             t.agent, t.kind, t.model, t.effort, a.chat IS NOT NULL, coalesce(r.agent,t.agent)
             FROM chats LEFT JOIN terminal_profiles t ON t.chat=chats.id
             LEFT JOIN ryn_runs r ON r.chat=chats.id
             LEFT JOIN archived_chats a ON a.chat=chats.id
+            LEFT JOIN chat_titles n ON n.chat=chats.id
             WHERE id != 'orchestrator' ORDER BY updated_at DESC, chats.rowid DESC",
             &[],
         )?;

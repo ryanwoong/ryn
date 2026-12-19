@@ -230,7 +230,7 @@ impl Landing {
             .folder(&name, "project-title");
         let path = crate::display_path(path);
         let new_chat = button("project-new", &icon(Icon::Plus, 16));
-        let side = sidebar_row("project-link", &folder, &new_chat);
+        let side = sidebar_row("project-link", &folder, Some(&new_chat));
         side.show_all();
 
         let row = styled(Box::new(Horizontal, 0), "project-row");

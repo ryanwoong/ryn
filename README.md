@@ -145,9 +145,11 @@ Adjust the paths, arguments and mappings for your setup. Start the router separa
 
 ## Archive
 
-Saved conversations stay under their project when you quit and reopen Ryn. After a restart the sidebar shows the first message of each saved chat. Select a managed chat to continue it. Closing a terminal leaves its captured conversation under the project. Select it to read the transcript and choose **Resume** to start the CLI again.
+Saved conversations stay under their project when you quit and reopen Ryn. After a restart the sidebar shows the session name or the first message of each saved chat. Select a managed chat to continue it. Closing a terminal leaves its captured conversation under the project. Select it to read the transcript and choose **Resume** to start the CLI again.
 
-To move a conversation to **Archive**, click **×** on its sidebar row or press **Ctrl + Shift + W** in a managed chat, then confirm **Archive chat**. Open **Archive** above Settings or press **Ctrl + Shift + Y** to search by title, project or profile. Select a row to read the messages.
+Right-click a chat in the sidebar and choose **Rename**. Enter a session name and select **Save**. Closing with unsaved changes lets you keep editing or discard them. The name stays with the saved conversation when you switch profiles, restart Ryn or restore it from Archive. For a plain terminal, the name lasts until the session ends.
+
+To move a conversation to **Archive**, right-click it and choose **Archive**, then confirm **Archive chat**. You can also use **Ctrl + Shift + W** in a managed chat. Open **Archive** above Settings or press **Ctrl + Shift + Y** to search by title, project or profile. Select a row to read the messages.
 
 Earlier versions did not record which chats you archived. On upgrade, existing saved chats appear under their projects.
 
