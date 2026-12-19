@@ -114,7 +114,7 @@ impl Picker {
                 .folder
                 .clone()
                 .unwrap_or_else(|| app.data.join("orchestrator"));
-            let agent = c.agent.clone();
+            let agent = c.selected_agent();
             let main = c.id == MAIN;
             let rx = skills::load(agent, folder, main, app.config.clone(), false);
             glib::MainContext::default().spawn_local(clone!(@weak app,@weak c=>async move {

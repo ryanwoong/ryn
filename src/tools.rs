@@ -325,6 +325,10 @@ impl App {
         if !self.agents.borrow().iter().any(|a| {
             let mut current = a.clone();
             current.options.model = c.agent.options.model.clone();
+            current
+                .options
+                .reasoning
+                .clone_from(&c.agent.options.reasoning);
             current == c.agent
         }) {
             return Err("Profile changed during this turn.".into());

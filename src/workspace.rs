@@ -40,7 +40,10 @@ impl Options {
         {
             return Err("Use a temperature from 0 to 2.".into());
         }
-        if self.instructions.contains('\0') || self.model.contains('\0') {
+        if self.instructions.contains('\0')
+            || self.model.contains('\0')
+            || self.reasoning.contains('\0')
+        {
             return Err("Invalid profile text.".into());
         }
         Ok(())
@@ -110,6 +113,7 @@ pub struct Workspace {
     pub global: String,
     pub profile: String,
     pub model: String,
+    pub reasoning: Option<String>,
     pub role: String,
     pub monitor: bool,
     pub follow_up: bool,
@@ -132,6 +136,7 @@ impl Default for Workspace {
             global: String::new(),
             profile: String::new(),
             model: String::new(),
+            reasoning: None,
             role: ROLE.into(),
             monitor: true,
             follow_up: false,
@@ -238,6 +243,12 @@ impl Workspace {
             agent.options.model = model.into()
         } else if requested.is_empty() && !preferred.is_empty() {
             agent.options.model = preferred.clone()
+        }
+        if folder.is_none()
+            && requested.is_empty()
+            && let Some(effort) = &self.reasoning
+        {
+            agent.options.reasoning = effort.clone();
         }
         Ok(agent)
     }

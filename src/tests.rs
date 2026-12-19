@@ -679,6 +679,10 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     w.save(&app.config).unwrap();
     let mut other = Agent::from(Profile::Claude);
     other.options.model = "sonnet".into();
+    other.custom = Some(profile::Config {
+        executable: "/bin/false".into(),
+        ..Default::default()
+    });
     Agent::save(&app.config, &[agent, other.clone()]).unwrap();
     app.refresh_profiles();
     app.open_settings(false);
@@ -722,19 +726,32 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     )
     .unwrap();
     let fixture = thread::spawn(move || {
-        for i in 0..6 {
+        let mut i = 0;
+        while i < 6 {
             let (mut conn, _) = server.accept().unwrap();
             let mut reader = BufReader::new(&mut conn);
             let mut len = 0;
+            let mut discovery = false;
             loop {
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
                 if line.trim().is_empty() {
                     break;
                 }
+                discovery |= line.starts_with("GET /v1/models ");
                 if let Some(v) = line.to_lowercase().strip_prefix("content-length: ") {
                     len = v.trim().parse().unwrap()
                 }
+            }
+            if discovery {
+                let models = json!({"data":[
+                    {"id":"main","supported_reasoning_efforts":["low","high"]},
+                    {"id":"worker","supported_reasoning_efforts":["low"]},
+                    {"id":"selected","supported_reasoning_efforts":["high","max"]}
+                ]})
+                .to_string();
+                write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{models}",models.len()).unwrap();
+                continue;
             }
             let mut data = vec![0; len];
             reader.read_exact(&mut data).unwrap();
@@ -742,6 +759,7 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
             let msgs = &req["messages"];
             let response = if i == 0 {
                 assert_eq!(req["model"], "main");
+                assert_eq!(req["reasoning_effort"], "high");
                 assert!(
                     msgs[0]["content"]
                         .as_str()
@@ -775,7 +793,13 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
                 format!("data: {msg}\n\ndata: {rest}\n\ndata: [DONE]\n\n")
             } else {
                 let text = match req["model"].as_str().unwrap() {
-                    "worker" => {
+                    "worker" | "selected" => {
+                        if i == 4 {
+                            assert_eq!(req["model"], "selected");
+                            assert_eq!(req["reasoning_effort"], "max");
+                        } else {
+                            assert!(req.get("reasoning_effort").is_none());
+                        }
                         assert!(
                             msgs[0]["content"]
                                 .as_str()
@@ -813,6 +837,7 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
                 format!("data: {msg}\n\ndata: [DONE]\n\n")
             };
             write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{response}",response.len()).unwrap();
+            i += 1;
         }
     });
     app.ui.orchestrator.emit_clicked();
@@ -820,6 +845,19 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     let list = find_widget::<gtk::ListBox>(parent.page.upcast_ref()).unwrap();
     let composer = parent.page.children().last().unwrap().clone();
     let entry = find_widget::<gtk::TextView>(&composer).unwrap();
+    let choose = |composer: &gtk::Widget, button: &str, option: &str, excluded: &str| {
+        assert!(click_label(composer, button));
+        let menu = gtk::grab_get_current().unwrap();
+        wait_for(|| has_label(&menu, option));
+        assert!(!has_label(&menu, excluded));
+        assert!(click_label(&menu, option));
+        wait_for(|| !menu.is_mapped());
+    };
+    choose(&composer, "Default effort", "High", "Max");
+    assert_eq!(
+        Workspace::load(&app.config).unwrap().reasoning.as_deref(),
+        Some("high")
+    );
     let buffer = entry.buffer().unwrap();
     buffer.set_text("/ryn:mem");
     wait_for(|| list.is_mapped() && list.selected_row().is_some());
@@ -869,6 +907,13 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
         db.read(&worker.id).unwrap()[0].text,
         "/ryn-worker Test assignment"
     );
+    app.focus_chat(&worker);
+    let composer = worker.page.children().last().unwrap().clone();
+    choose(&composer, "Default effort", "Low", "Max");
+    choose(&composer, "worker", "selected", "Low");
+    choose(&composer, "Default effort", "Max", "Low");
+    assert_eq!(parent.selected_agent().options.reasoning, "high");
+    assert_eq!(parent.selected_agent().options.model, "main");
     let context = glib::MainContext::default();
     context
         .block_on(app.execute_tool(
@@ -894,6 +939,20 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     app.focus_chat(&worker);
     assert!(worker.page.is_child_visible());
     app.dismiss_chat(&worker);
+    let restored = app.restore(&worker.id).unwrap();
+    assert_eq!(restored.selected_agent().options.model, "selected");
+    assert_eq!(restored.selected_agent().options.reasoning, "max");
+    app.focus_chat(&restored);
+    choose(
+        restored.page.upcast_ref(),
+        &restored.agent.name,
+        &other.name,
+        "Project defaults…",
+    );
+    let changed = app.restore(&worker.id).unwrap();
+    assert_eq!(changed.agent, other);
+    assert_eq!(changed.agent.options.reasoning, "");
+    app.dismiss_chat(&changed);
     app.focus_chat(&parent);
     app.open_settings(false);
     assert_eq!(app.ui.settings.tabs.current_page(), Some(0));
@@ -909,11 +968,12 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     app.close_settings();
     let saved = Workspace::load(&app.config).unwrap();
     assert_eq!(saved.model, "switched");
+    assert_eq!(saved.reasoning, None);
     assert_eq!(saved.role, workspace::ROLE);
     assert!(!saved.monitor && saved.notify);
     assert_ne!(app.chats.borrow()[MAIN].page, parent.page);
     let parent = app.chats.borrow()[MAIN].clone();
-    let profile = find_widget::<gtk::Button>(parent.page.upcast_ref()).unwrap();
+    let profile = find_widget::<gtk::Button>(parent.page.children().last().unwrap()).unwrap();
     assert!(has_label(profile.upcast_ref(), &parent.agent.name));
     app.ask(&parent, "Continue".into(), None).unwrap();
     assert!(!profile.is_sensitive());

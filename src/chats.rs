@@ -1,4 +1,5 @@
 mod commands;
+mod selector;
 use crate::{
     App, highlight,
     history::{self, History, Message},
@@ -15,6 +16,7 @@ use gtk::{
     glib::{self, clone},
     prelude::*,
 };
+pub use selector::Selector;
 use serde_json::json;
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 use tokio::sync::oneshot;
@@ -27,6 +29,7 @@ pub struct Chat {
     pub row: gtk::Box,
     pub page: gtk::Box,
     profile: gtk::Button,
+    selector: Rc<Selector>,
     status: gtk::Label,
     title: gtk::Label,
     transcript: gtk::TextView,
@@ -42,6 +45,9 @@ pub struct Chat {
     pending: RefCell<Vec<String>>,
 }
 impl Chat {
+    pub fn selected_agent(&self) -> Agent {
+        self.selector.apply(self.agent.clone())
+    }
     pub fn busy(&self) -> bool {
         self.active.get()
     }
@@ -71,9 +77,8 @@ impl Chat {
     }
     fn lock(&self, busy: bool) {
         self.active.set(busy);
-        if self.id == MAIN {
-            self.profile.set_sensitive(!busy);
-        }
+        self.profile.set_sensitive(!busy);
+        self.selector.row.set_sensitive(!busy);
         self.cancel.set_sensitive(busy);
         self.cancel.set_visible(busy);
         self.send.set_visible(!busy);
@@ -138,7 +143,11 @@ fn chat_button(class: &str, title: &str, glyph: gtk::DrawingArea, chevron: bool)
     button
 }
 
-fn composer(agent: &Agent) -> (gtk::Box, gtk::TextView, gtk::Button, gtk::Button) {
+fn composer(
+    agent: &Agent,
+    profile: &gtk::Button,
+    selector: &Selector,
+) -> (gtk::Box, gtk::TextView, gtk::Button, gtk::Button) {
     let frame = styled(gtk::Box::new(Vertical, 2), "chat-composer");
     let (scroll, entry) = text_area(60);
     entry.style_context().add_class("prompt");
@@ -156,17 +165,12 @@ fn composer(agent: &Agent) -> (gtk::Box, gtk::TextView, gtk::Button, gtk::Button
     input.add_overlay(&placeholder);
     input.set_overlay_pass_through(&placeholder, true);
     frame.add(&input);
-    let actions = styled(gtk::Box::new(Horizontal, 6), "chat-footer");
-    for (key, action) in [("Enter", "to send"), ("Shift + Enter", "for a new line")] {
-        let keycap = label(key, "chat-key");
-        keycap.set_valign(gtk::Align::Center);
-        actions.add(&keycap);
-        let hint = label(action, "chat-hint");
-        hint.set_margin_end(6);
-        actions.add(&hint);
-    }
+    let actions = styled(gtk::Box::new(Horizontal, 2), "chat-footer");
+    actions.add(profile);
+    actions.add(&selector.row);
     let send = chat_button("start", "Send", icon(Icon::Send, 16), false);
     let cancel = chat_button("chat-stop", "Stop", icon(Icon::Stop, 16), false);
+    send.set_tooltip_text(Some("Enter to send · Shift + Enter for a new line"));
     for button in [&send, &cancel] {
         button.set_no_show_all(true);
         button.set_focus_on_click(false);
@@ -256,24 +260,39 @@ impl App {
         self.agents.borrow().iter().any(|a| a.kind.supports_chat())
     }
 
-    pub fn profile_menu(self: &Rc<Self>, button: &gtk::Button, current: Option<&str>) {
+    pub fn profile_menu(self: &Rc<Self>, button: &gtk::Button, current: Option<&Rc<Chat>>) {
         let menu = crate::dialogs::Choices::new(button);
         let mut active = None;
         let app = self;
+        let workspace = match Workspace::load(&self.config) {
+            Ok(w) => w,
+            Err(e) => return self.error(&e),
+        };
+        let folder = current.and_then(|c| c.folder.as_deref());
+        let allowed = folder
+            .map(|p| workspace.project(p).allowed)
+            .unwrap_or_default();
+        if current.is_some() {
+            menu.popup.set_position(gtk::PositionType::Top);
+        }
         for agent in self
             .agents
             .borrow()
             .iter()
             .filter(|a| a.kind.supports_chat())
         {
-            let selected = current == Some(agent.id.as_str());
+            if !allowed.is_empty() && !allowed.contains(&agent.id) {
+                continue;
+            }
+            let selected = current.is_some_and(|c| c.agent.id == agent.id);
             let item = menu.add_profile(agent, selected);
             if selected {
                 active = Some(item);
             } else {
                 let id = agent.id.clone();
+                let chat = current.cloned();
                 item.connect_clicked(clone!(@weak app => move |_| {
-                    if let Err(e) = app.switch_profile(&id) {
+                    if let Err(e) = app.switch_profile(&id, chat.as_deref()) {
                         app.error(&e);
                     }
                 }));
@@ -287,10 +306,29 @@ impl App {
         }
     }
 
-    fn switch_profile(self: &Rc<Self>, id: &str) -> Result<()> {
+    fn switch_profile(self: &Rc<Self>, id: &str, chat: Option<&Chat>) -> Result<()> {
         let mut workspace = Workspace::load(&self.config)?;
+        if let Some(c) = chat
+            && let Some(path) = &c.folder
+        {
+            if c.busy() {
+                return Err("Stop the current turn first.".into());
+            }
+            let agent = workspace.resolve(&self.agents.borrow(), Some(path), id, "")?;
+            History::open(&self.data)?.select_model(
+                &c.id,
+                id,
+                &agent.options.model,
+                &agent.options.reasoning,
+            )?;
+            let next = self.managed(&c.id, c.folder.clone(), agent, c.delegated)?;
+            next.copy_draft_from(c);
+            self.focus_chat(&next);
+            return Ok(());
+        }
         workspace.profile = id.into();
         workspace.model.clear();
+        workspace.reasoning = None;
         self.save_work(&workspace)?;
         if self.ui.main_setup.is_child_visible() {
             self.open_main();
@@ -353,7 +391,7 @@ impl App {
         }
         let previous = self.chats.borrow().get(id).cloned();
         if let Some(c) = previous {
-            if c.busy() || c.agent == agent {
+            if c.busy() || c.selected_agent() == agent {
                 return Ok(c);
             }
             self.dismiss_chat(&c);
@@ -362,22 +400,17 @@ impl App {
         let page = styled(gtk::Box::new(Vertical, 12), "chat-page");
         let top = styled(gtk::Box::new(Horizontal, 8), "chat-toolbar");
         let profile = chat_button(
-            "chat-profile",
+            "chat-choice",
             &agent.name,
-            icons::agent(agent.kind, 19),
-            id == MAIN,
+            icons::agent(agent.kind, 15),
+            true,
         );
-        let profile_action = if id == MAIN {
-            "Change profile"
-        } else {
-            "Settings"
-        };
-        let details = format!("{profile_action} · {}", agent.name);
+        let details = format!("Change profile · {}", agent.name);
         profile.set_tooltip_text(Some(&details));
         if let Some(accessible) = profile.accessible() {
             accessible.set_name(&details);
         }
-        top.add(&profile);
+
         let status = clipped("", "muted");
         status.set_margin_start(4);
         top.pack_start(&status, true, true, 0);
@@ -404,7 +437,9 @@ impl App {
         transcript.set_editable(false);
         transcript.set_cursor_visible(false);
         page.pack_start(&scroll, true, true, 0);
-        let (composer, entry, send, cancel) = composer(&agent);
+        let selector = Selector::new();
+        selector.reset(Some(&agent));
+        let (composer, entry, send, cancel) = composer(&agent, &profile, &selector);
         let picker = Picker::new();
         page.add(&picker.scroll);
         page.add(&composer);
@@ -425,6 +460,7 @@ impl App {
             row,
             page,
             profile,
+            selector,
             status,
             title,
             transcript,
@@ -445,15 +481,10 @@ impl App {
                 app.error(&e)
             }
         }));
-        if id == MAIN {
-            c.profile
-                .connect_clicked(clone!(@weak app, @weak c => move |button| {
-                    app.profile_menu(button, Some(&c.agent.id));
-                }));
-        } else {
-            c.profile
-                .connect_clicked(clone!(@weak app => move |_| app.open_settings(false)));
-        }
+        c.profile
+            .connect_clicked(clone!(@weak app, @weak c => move |button| {
+                app.profile_menu(button, Some(&c));
+            }));
         open.connect_clicked(clone!(@weak app,@weak c=>move |_|app.focus_chat(&c)));
         close.connect_clicked(clone!(@weak app, @weak c => move |_| {
             if c.busy() {
@@ -462,6 +493,7 @@ impl App {
             }
             app.dismiss_chat(&c);
         }));
+        c.selector.connect(app, Some(&c));
         Picker::connect(app, &c);
         c.send
             .connect_clicked(clone!(@weak app, @weak c => move |_| {
@@ -494,9 +526,6 @@ impl App {
         self.ui.pages.add(&c.page);
         c.page.show_all();
         c.lock(false);
-        if !c.agent.options.model.is_empty() {
-            c.show_status(&c.agent.options.model);
-        }
         self.chats.borrow_mut().insert(id.into(), c.clone());
         Ok(c)
     }
@@ -517,17 +546,20 @@ impl App {
         let binding = History::open(&self.data)?
             .binding(id)?
             .ok_or("This chat is a terminal transcript.")?;
-        let path = PathBuf::from(&binding[5]);
+        let path = binding.project;
         if !self.registered(&path) {
             return Err("Add this project to resume work.".into());
         }
-        let a = Workspace::load(&self.config)?.resolve(
+        let mut a = Workspace::load(&self.config)?.resolve(
             &self.agents.borrow(),
             Some(&path),
-            &binding[0],
-            &binding[1],
+            &binding.agent,
+            &binding.model,
         )?;
-        self.managed(id, Some(path), a, binding[3] == "1")
+        if let Some(effort) = binding.effort {
+            a.options.reasoning = effort;
+        }
+        self.managed(id, Some(path), a, binding.delegated)
     }
     pub fn ask(
         self: &Rc<Self>,
@@ -557,14 +589,14 @@ impl App {
         let agent = if main {
             w.resolve(&self.agents.borrow(), None, "", "")?
         } else {
-            w.resolve(
+            c.selector.apply(w.resolve(
                 &self.agents.borrow(),
                 c.folder.as_deref(),
                 &c.agent.id,
-                &c.agent.options.model,
-            )?
+                "",
+            )?)
         };
-        if agent != c.agent {
+        if agent != c.selected_agent() {
             let visible = self.ui.pages.visible_child().as_ref() == Some(c.page.upcast_ref());
             let chat = self.managed(&c.id, c.folder.clone(), agent, c.delegated)?;
             if visible {
@@ -606,8 +638,8 @@ impl App {
         }
         let remote = db
             .binding(&c.id)?
-            .filter(|r| r[0] == agent.id && r[1] == agent.options.model)
-            .map(|r| r[2].clone())
+            .filter(|r| r.agent == agent.id && r.model == agent.options.model)
+            .map(|r| r.remote)
             .unwrap_or_default();
         let history = if remote.is_empty() {
             db.context(&c.id, w.recent)?
@@ -638,7 +670,12 @@ impl App {
                 text: message.clone(),
             }],
         )?;
-        db.0.query("INSERT INTO ryn_runs(chat,agent,model,remote,delegated,state) VALUES(?,?,?,?,?,'Working') ON CONFLICT(chat) DO UPDATE SET agent=excluded.agent,model=excluded.model,remote=excluded.remote,state='Working'",&[&c.id,&agent.id,&agent.options.model,&remote,if c.delegated{"1"}else{"0"}])?;
+        db.0.query(
+            "INSERT INTO ryn_runs(chat,agent,model,effort,remote,delegated,state) VALUES(?,?,?,?,?,?,'Working')
+             ON CONFLICT(chat) DO UPDATE SET agent=excluded.agent, model=excluded.model,
+             effort=excluded.effort, remote=excluded.remote, state='Working'",
+            &[&c.id, &agent.id, &agent.options.model, &agent.options.reasoning, &remote, if c.delegated { "1" } else { "0" }],
+        )?;
         let (send, rx) = async_channel::bounded(64);
         let (cancel, stop) = oneshot::channel();
         c.running.replace(Some(cancel));
@@ -748,7 +785,7 @@ impl App {
         db.0.query(
             "INSERT INTO run_usage(chat,profile,model,tokens,turns) VALUES(?,?,?,?,1)
              ON CONFLICT(chat,profile,model) DO UPDATE SET tokens=tokens+excluded.tokens,turns=turns+1",
-            &[&c.id,&c.agent.name,&c.agent.options.model,&tokens.to_string()],
+            &[&c.id,&c.agent.name,&c.selected_agent().options.model,&tokens.to_string()],
         )?;
         db.0.query(
             "UPDATE chats SET provider_session_id=?,profile=? WHERE id=?",

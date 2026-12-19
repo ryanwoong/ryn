@@ -72,6 +72,13 @@ fn signed(req: reqwest::RequestBuilder, secret: &str) -> reqwest::RequestBuilder
     }
 }
 pub fn models(p: &Provider) -> Result<Vec<String>> {
+    Ok(catalog(p)?
+        .models
+        .into_iter()
+        .map(|model| model.id)
+        .collect())
+}
+pub fn catalog(p: &Provider) -> Result<super::models::Catalog> {
     let key = auth(p)?;
     super::run(async {
         let url = format!("{}/models", p.url.trim_end_matches('/'));
@@ -84,12 +91,7 @@ pub fn models(p: &Provider) -> Result<Vec<String>> {
             .json::<Value>()
             .await
             .map_err(|e| e.to_string())?;
-        Ok(v["data"]
-            .as_array()
-            .ok_or("Expected an OpenAI-compatible models response.")?
-            .iter()
-            .filter_map(|x| x["id"].as_str().map(str::to_owned))
-            .collect())
+        super::models::Catalog::parse(crate::profile::Profile::Native, &v["data"])
     })
 }
 

@@ -608,7 +608,7 @@ impl App {
         let previous = self.chats.borrow().get(MAIN).cloned();
         if let Some(ref c) = previous
             && c.busy()
-            && (old.profile != w.profile || old.model != w.model)
+            && (old.profile != w.profile || old.model != w.model || old.reasoning != w.reasoning)
         {
             return Err("Stop the current orchestrator turn first.".into());
         }
@@ -616,7 +616,8 @@ impl App {
         self.refresh_defaults();
         if let Some(c) = previous
             && !c.busy()
-            && w.resolve(&self.agents.borrow(), None, "", "").ok().as_ref() != Some(&c.agent)
+            && w.resolve(&self.agents.borrow(), None, "", "").ok().as_ref()
+                != Some(&c.selected_agent())
         {
             let visible = self.ui.pages.visible_child().as_ref() == Some(c.page.upcast_ref());
             self.dismiss_chat(&c);
@@ -708,6 +709,9 @@ impl App {
         let perms = Permissions::new(form, &w.permissions, true);
         let weak = Rc::downgrade(self);
         self.save_button(header, move |w| {
+            if w.profile != pick(&profile) || w.model != model.text().trim() {
+                w.reasoning = None;
+            }
             w.profile = pick(&profile);
             w.model = model.text().trim().into();
             w.role = content(&prompt);

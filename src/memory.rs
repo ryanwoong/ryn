@@ -6,15 +6,22 @@ use crate::{
 use serde_json::{Value, json};
 
 pub fn install(db: &Connection) -> Result<()> {
-    if !db
-        .query("SELECT 1 FROM sqlite_schema WHERE name='ryn_runs'", &[])?
-        .is_empty()
-    {
+    let has_effort = || {
+        db.query(
+            "SELECT 1 FROM pragma_table_info('ryn_runs') WHERE name='effort'",
+            &[],
+        )
+        .map(|rows| !rows.is_empty())
+    };
+    if has_effort()? {
         return Ok(());
     }
     db.query("BEGIN IMMEDIATE", &[])?;
+    if !has_effort()? && !db.query("PRAGMA table_info(ryn_runs)", &[])?.is_empty() {
+        db.query("ALTER TABLE ryn_runs ADD COLUMN effort TEXT", &[])?;
+    }
     for sql in [
-        "CREATE TABLE IF NOT EXISTS ryn_runs(chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE, agent TEXT, model TEXT, remote TEXT, delegated INTEGER, state TEXT)",
+        "CREATE TABLE IF NOT EXISTS ryn_runs(chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE, agent TEXT, model TEXT, remote TEXT, delegated INTEGER, state TEXT, effort TEXT)",
         "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, scope TEXT NOT NULL, body TEXT NOT NULL, pinned INTEGER DEFAULT 0, enabled INTEGER DEFAULT 1, source TEXT, origin TEXT, boundary INTEGER, UNIQUE(source,boundary))",
         "CREATE INDEX IF NOT EXISTS notes_scope ON notes(scope,pinned)",
         "CREATE TABLE IF NOT EXISTS run_usage(chat TEXT REFERENCES chats(id) ON DELETE CASCADE, profile TEXT, model TEXT, tokens INTEGER, turns INTEGER, PRIMARY KEY(chat,profile,model))",
@@ -28,6 +35,15 @@ pub fn install(db: &Connection) -> Result<()> {
 pub fn clip(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
+pub struct Binding {
+    pub agent: String,
+    pub model: String,
+    pub effort: Option<String>,
+    pub remote: String,
+    pub delegated: bool,
+    pub project: std::path::PathBuf,
+}
+
 impl History {
     pub fn recent(&self, id: &str, before: i64, limit: usize) -> Result<Vec<Message>> {
         let rows=self.0.query("SELECT position,role,body FROM messages WHERE chat_id=? AND position<? ORDER BY position DESC LIMIT ?",&[id,&before.to_string(),&limit.to_string()])?;
@@ -177,9 +193,31 @@ impl History {
         )?;
         Ok(())
     }
-    pub fn binding(&self, id: &str) -> Result<Option<Vec<String>>> {
-        Ok(self.0.query("SELECT agent,model,remote,delegated,state,project_path FROM ryn_runs JOIN chats ON chat=id WHERE chat=?",&[id])?.pop())
+    pub fn binding(&self, id: &str) -> Result<Option<Binding>> {
+        let rows = self.0.query(
+            "SELECT agent, model, effort, effort IS NOT NULL, remote, delegated, project_path
+             FROM ryn_runs JOIN chats ON chat=id WHERE chat=?",
+            &[id],
+        )?;
+        Ok(rows.first().map(|row| Binding {
+            agent: row[0].clone(),
+            model: row[1].clone(),
+            effort: (row[3] == "1").then(|| row[2].clone()),
+            remote: row[4].clone(),
+            delegated: row[5] == "1",
+            project: (&row[6]).into(),
+        }))
     }
+
+    pub fn select_model(&self, chat: &str, agent: &str, model: &str, effort: &str) -> Result<()> {
+        self.0.query(
+            "UPDATE ryn_runs SET agent=?1, model=?2, effort=?3,
+             remote=CASE WHEN agent=?1 AND model=?2 THEN remote ELSE '' END WHERE chat=?4",
+            &[agent, model, effort, chat],
+        )?;
+        Ok(())
+    }
+
     pub fn tasks(&self) -> Result<Vec<Vec<String>>> {
         self.0.query("SELECT chat,project_path,profile,state,substr((SELECT body FROM messages WHERE chat_id=chat ORDER BY position LIMIT 1),1,140) FROM ryn_runs JOIN chats ON chat=id WHERE delegated=1 AND chat!=? ORDER BY updated_at DESC LIMIT 40",&[MAIN])
     }
@@ -189,6 +227,30 @@ impl History {
 mod tests {
     use super::*;
     use crate::history::Chat;
+    #[test]
+    fn existing_runs_keep_their_session_until_the_profile_or_model_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = History::open(temp.path()).unwrap();
+        db.0.query("DROP TABLE ryn_runs", &[]).unwrap();
+        db.0.query("CREATE TABLE ryn_runs(chat TEXT PRIMARY KEY, agent TEXT, model TEXT, remote TEXT, delegated INTEGER, state TEXT)", &[]).unwrap();
+        db.0.query("INSERT INTO chats(id,project_path,profile,provider_session_id) VALUES('c','/tmp','p','session')", &[]).unwrap();
+        db.0.query(
+            "INSERT INTO ryn_runs VALUES('c','p','a','session',1,'Completed')",
+            &[],
+        )
+        .unwrap();
+        drop(db);
+        let db = History::open(temp.path()).unwrap();
+        let binding = || db.binding("c").unwrap().unwrap();
+        assert_eq!(binding().effort, None);
+        db.select_model("c", "p", "a", "high").unwrap();
+        assert_eq!(binding().remote, "session");
+        assert_eq!(binding().effort.as_deref(), Some("high"));
+        db.select_model("c", "p", "b", "").unwrap();
+        assert_eq!(binding().remote, "");
+        assert_eq!(binding().effort.as_deref(), Some(""));
+        assert!(binding().delegated);
+    }
     #[test]
     fn context_and_index_respect_scope_edits_and_deletion() {
         let temp = tempfile::tempdir().unwrap();

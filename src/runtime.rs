@@ -1,5 +1,6 @@
 pub mod cli;
 pub mod mcp;
+pub mod models;
 mod native;
 use crate::{
     profile::{Agent, Profile},

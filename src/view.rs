@@ -107,6 +107,7 @@ pub struct View {
     pub settings: Settings,
     pub preferences: Button,
     pub profile: Button,
+    pub selector: std::rc::Rc<crate::chats::Selector>,
     pub start: Button,
     pub start_with: Button,
 }
@@ -133,6 +134,7 @@ impl View {
     }
 
     pub fn set_profile(&self, profile: Option<&Agent>) {
+        self.selector.reset(profile);
         self.start_with.set_no_show_all(true);
         self.start_with.set_visible(profile.is_some());
         self.profile.set_no_show_all(true);
@@ -151,12 +153,12 @@ impl View {
             self.profile
                 .set_tooltip_text(Some(&format!("Change default profile ({})", profile.name)));
             let row = Box::new(Horizontal, 9);
-            row.add(&agent(profile.kind, 22));
+            row.add(&agent(profile.kind, 16));
             let name = label(&profile.name, "profile-name");
             name.set_max_width_chars(23);
             name.set_ellipsize(gtk::pango::EllipsizeMode::End);
             row.add(&name);
-            row.add(&icon(Icon::Settings, 16));
+            row.add(&icon(Icon::Settings, 13));
             self.profile.add(&row);
             row.show_all();
             action.add(&label("Start chat", "start-label"));
@@ -296,15 +298,19 @@ impl View {
         let launch = styled(Box::new(Horizontal, 12), "launch");
         let profile = styled(Button::new(), "current-profile");
         profile.set_tooltip_text(Some("Change default agent profile"));
+        profile.set_valign(Align::Center);
         launch.add(&profile);
         let start_with = button("current-profile", &icon(Chevron, 16));
-        start_with.set_tooltip_text(Some(
-            "Start with another profile or change project defaults",
-        ));
+        start_with.show_all();
+        start_with.set_tooltip_text(Some("Choose another profile or change project defaults"));
+        start_with.set_valign(Align::Center);
         launch.add(&start_with);
         let start = styled(Button::new(), "start");
         launch.pack_end(&start, false, false, 0);
         composer.add(&launch);
+        let selector = crate::chats::Selector::new();
+        selector.row.set_margin_top(6);
+        composer.add(&selector.row);
         pages.add(&composer);
         body.pack_start(&pages, true, true, 0);
         let workspace = gtk::Overlay::new();
@@ -340,6 +346,7 @@ impl View {
             preferences,
             settings,
             profile,
+            selector,
             start,
             start_with,
         }

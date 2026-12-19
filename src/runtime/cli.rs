@@ -1,4 +1,4 @@
-use super::{Event, Output, Process, Turn, mcp::Bridge, rpc};
+use super::{Event, Output, Process, Turn, mcp::Bridge, models::Catalog, rpc};
 use crate::{
     profile::{Agent, Launch, Profile},
     skills::{self, Skill},
@@ -136,8 +136,55 @@ fn metadata(v: &Value, agent: &Agent, folder: &std::path::Path) -> Option<Skill>
     })
 }
 
+async fn claude_info(mut cmd: Command, agent: &Agent, main: bool) -> Result<Value> {
+    claude_flags(&mut cmd, main);
+    cmd.arg("--no-session-persistence");
+    if !agent.options.model.is_empty() {
+        cmd.args(["--model", &agent.options.model]);
+    }
+    let mut process = Process::start(&mut cmd)?;
+    process
+        .send(
+            json!({"type":"control_request","request_id":"ryn","request":{"subtype":"initialize"}}),
+        )
+        .await?;
+    loop {
+        let mut v = process.read().await?;
+        if v["type"] == "control_response" && v["response"]["request_id"] == "ryn" {
+            return Ok(v["response"]["response"].take());
+        }
+        if v["type"] == "control_request" {
+            return Err("Claude requested permission during discovery.".into());
+        }
+    }
+}
+
+pub async fn models(agent: &Agent, folder: &std::path::Path, main: bool) -> Result<Catalog> {
+    let cmd = command(agent, folder)?;
+    if agent.kind == Profile::Claude {
+        let info = claude_info(cmd, agent, main).await?;
+        return Catalog::parse(agent.kind, &info["models"]);
+    }
+    let mut server = codex_server(cmd).await?;
+    let data = server.request(2, "model/list", json!({})).await?;
+    let mut catalog = Catalog::parse(agent.kind, &data["data"])?;
+    if let Ok(config) = server
+        .request(3, "config/read", json!({"cwd":folder}))
+        .await
+    {
+        let config = &config["config"];
+        if let Some(model) = config["model"].as_str().filter(|m| !m.is_empty()) {
+            catalog.default_model = model.into();
+        }
+        if let Some(effort) = config["model_reasoning_effort"].as_str() {
+            catalog.default_effort = effort.into();
+        }
+    }
+    Ok(catalog)
+}
+
 pub async fn discover(agent: &Agent, folder: &std::path::Path, main: bool) -> Result<Vec<Skill>> {
-    let mut cmd = command(agent, folder)?;
+    let cmd = command(agent, folder)?;
     let values = if agent.kind == Profile::Codex {
         let mut server = codex_server(cmd).await?;
         let data = server
@@ -145,22 +192,7 @@ pub async fn discover(agent: &Agent, folder: &std::path::Path, main: bool) -> Re
             .await?;
         data["data"][0]["skills"].clone()
     } else {
-        claude_flags(&mut cmd, main);
-        cmd.arg("--no-session-persistence");
-        if !agent.options.model.is_empty() {
-            cmd.args(["--model", &agent.options.model]);
-        }
-        let mut process = Process::start(&mut cmd)?;
-        process.send(json!({"type":"control_request","request_id":"ryn","request":{"subtype":"initialize"}})).await?;
-        loop {
-            let v = process.read().await?;
-            if v["type"] == "control_response" && v["response"]["request_id"] == "ryn" {
-                break v["response"]["response"]["commands"].clone();
-            }
-            if v["type"] == "control_request" {
-                return Err("Claude requested permission during command discovery.".into());
-            }
-        }
+        claude_info(cmd, agent, main).await?["commands"].take()
     };
     Ok(values
         .as_array()

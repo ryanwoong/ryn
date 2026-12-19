@@ -170,9 +170,10 @@ impl App {
         settings
             .modal
             .connect_dismiss(clone!(@weak app => move || app.close_settings()));
+        ui.selector.connect(app, None);
         ui.start.connect_clicked(clone!(@weak app => move |_| {
             if !app.agents.borrow().is_empty() {
-                match app.default_agent(){
+                match app.ui.selector.launch_agent(&app){
                     Ok(agent)=>app.launch(agent),
                     Err(error)=>app.error(&error)
                 }
@@ -473,8 +474,11 @@ impl App {
             let Ok(selected) = w.resolve(&agents, Some(&folder), &agent.id, "") else {
                 continue;
             };
-            let item = menu.add(icons::Icon::Agents, &format!("Start with {}", agent.name));
-            item.connect_clicked(clone!(@weak app=>move |_|app.launch(selected.clone())));
+            let item = menu.add(icons::Icon::Agents, &format!("Use {}", agent.name));
+            item.connect_clicked(clone!(@weak app=>move |_| {
+                app.ui.set_profile(Some(&selected));
+                app.ui.selector.select_profile(&selected.id);
+            }));
         }
         let project = menu.add(icons::Icon::Settings, "Project defaults…");
         project.connect_clicked(clone!(@weak app => move |_| {

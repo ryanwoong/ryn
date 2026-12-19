@@ -177,8 +177,8 @@ pub fn inspect(parent: &Window, title: &str, source: &str, body: &str) {
 }
 
 pub struct Choices {
-    popup: gtk::Popover,
-    items: Box,
+    pub popup: gtk::Popover,
+    pub items: Box,
 }
 impl Choices {
     pub fn new(anchor: &Button) -> Self {
@@ -205,7 +205,7 @@ impl Choices {
     pub fn add_profile(&self, agent: &Agent, selected: bool) -> Button {
         self.option(icons::agent(agent.kind, 16), &agent.name, selected)
     }
-    fn option(&self, glyph: gtk::DrawingArea, text: &str, selected: bool) -> Button {
+    pub fn option(&self, glyph: gtk::DrawingArea, text: &str, selected: bool) -> Button {
         let line = Box::new(Horizontal, 10);
         line.add(&glyph);
         let caption = label(text, "nav-label");
@@ -217,7 +217,7 @@ impl Choices {
         }
         let option = button("popup-option", &line);
         if selected && let Some(accessible) = option.accessible() {
-            accessible.set_name(&format!("{text}, current profile"));
+            accessible.set_name(&format!("{text}, selected"));
         }
         option.set_tooltip_text(Some(text));
         let popup = &self.popup;
@@ -225,7 +225,7 @@ impl Choices {
         self.items.add(&option);
         option
     }
-    pub fn open(self) {
+    pub fn open(&self) {
         self.popup.show_all();
         self.popup.popup();
     }
