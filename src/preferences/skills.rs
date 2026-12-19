@@ -78,8 +78,7 @@ impl App {
         let list = Box::new(Vertical, 12);
         form.add(&list);
         add.connect_clicked(clone!(@weak app,@weak refresh=>move |_|{
-            let picker=gtk::FileChooserNative::new(Some("Add skill directory"),Some(&app.ui.window),gtk::FileChooserAction::SelectFolder,Some("Add directory"),Some("Cancel"));
-            if picker.run()==gtk::ResponseType::Accept && let Some(path)=picker.filename(){
+            if let Some(path)=crate::picker::choose(&app.ui.window,"Add skill directory","Add directory",crate::picker::Mode::Folder,None){
                 match update(&app,|w|if !w.skill_dirs.contains(&path){w.skill_dirs.push(path)}){
                     Ok(())=>refresh.emit_clicked(),
                     Err(e)=>app.error(&e)

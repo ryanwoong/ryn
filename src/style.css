@@ -990,6 +990,36 @@ window.ryn decoration {
 .ryn.record-dialog button:disabled {
   opacity: 0.48;
 }
+.ryn .picker {
+  padding: 16px 20px;
+}
+.ryn .picker .tool {
+  margin: 0;
+  min-width: 34px;
+}
+.ryn .picker .db-action:checked {
+  color: @ryn_link;
+  background: @ryn_selection;
+  border-color: @ryn_selection_edge;
+}
+.ryn .picker-list,
+.ryn list,
+.ryn list row {
+  background: @ryn_card;
+  color: @ryn_text;
+}
+.ryn .picker-list:hover,
+.ryn list row:hover {
+  background: @ryn_hover;
+}
+.ryn .picker-list:selected,
+.ryn list row:selected {
+  color: @ryn_link;
+  background: @ryn_selection;
+}
+.ryn.record-dialog .actions .error {
+  color: @ryn_danger;
+}
 .ryn selection,
 .ryn entry selection,
 .ryn textview text selection {

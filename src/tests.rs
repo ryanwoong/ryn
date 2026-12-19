@@ -406,6 +406,74 @@ fn custom_panels(app: &Rc<App>) {
         "Test profile",
         "Test request"
     ));
+
+    let parent = tempfile::tempdir().unwrap();
+    let folder = parent.path().join("example");
+    fs::create_dir(&folder).unwrap();
+    fs::write(parent.path().join(".env"), "").unwrap();
+    fs::write(parent.path().join("other"), "").unwrap();
+    for (mode, name) in [
+        (picker::Mode::File, ".env"),
+        (picker::Mode::Folder, "example"),
+    ] {
+        glib::timeout_add_local(Duration::from_millis(10), move || {
+            let chooser = record_editor("Choose a path");
+            let tree = find_widget::<gtk::TreeView>(chooser.upcast_ref()).unwrap();
+            let Some(model) = tree.model() else {
+                return glib::ControlFlow::Continue;
+            };
+            let file = mode == picker::Mode::File;
+            assert_eq!(model.iter_n_children(None), if file { 2 } else { 1 });
+            if file {
+                assert!(click_label(chooser.upcast_ref(), "Show hidden"));
+                assert!(fill(chooser.upcast_ref(), "Filter this folder", "env"));
+            }
+            let model = tree.model().unwrap();
+            assert_eq!(model.iter_n_children(None), 1);
+            let iter = model.iter_first().unwrap();
+            assert_eq!(model.value(&iter, 1).get::<String>().unwrap(), name);
+            tree.selection().select_iter(&iter);
+            assert!(click_label(chooser.upcast_ref(), "Choose"));
+            glib::ControlFlow::Break
+        });
+        let selected = picker::choose(
+            &app.ui.window,
+            "Choose a path",
+            "Choose",
+            mode,
+            Some(parent.path().into()),
+        );
+        assert_eq!(selected, Some(parent.path().join(name)));
+    }
+    glib::timeout_add_local(Duration::from_millis(10), move || {
+        let chooser = record_editor("Open folder");
+        let tree = find_widget::<gtk::TreeView>(chooser.upcast_ref()).unwrap();
+        if tree.model().is_none() {
+            return glib::ControlFlow::Continue;
+        }
+        assert!(fill(chooser.upcast_ref(), "Enter a path", "example"));
+        assert!(click_label(chooser.upcast_ref(), "Open"));
+        glib::ControlFlow::Break
+    });
+    assert_eq!(
+        picker::choose(
+            &app.ui.window,
+            "Open folder",
+            "Open",
+            picker::Mode::Folder,
+            Some(parent.path().into())
+        ),
+        Some(folder)
+    );
+
+    glib::idle_add_local_once(|| {
+        assert!(click_label(
+            record_editor("Add project").upcast_ref(),
+            "Cancel"
+        ));
+    });
+    app.choose();
+    assert!(app.project_links.borrow().is_empty());
 }
 
 fn record_editor(title: &str) -> gtk::Window {

@@ -15,6 +15,8 @@ On startup, **Home** lists only projects you have added. Select **Add project** 
 
 Select a project in Home or the sidebar to open **New chat**. Use the × on a Home row to remove its saved path. Files, active sessions and agent history stay intact.
 
+Ryn uses its own themed windows for confirmations, approvals, alerts, editors and file selection. In a picker, use **Ctrl + L** to enter a path, **Ctrl + F** to filter the current folder, **Ctrl + H** to show hidden items and **Alt + ↑** to go up a directory. Double-click a folder to open it. Select a folder once to choose it, or leave the selection empty to use the current folder. Press **Esc** to cancel.
+
 ryn starts in light mode. In **Settings → General**, choose **Light**, **Dark** or **System**. System follows the desktop color scheme through the Settings portal and falls back to the GTK theme detected at startup. The title bar button switches to an explicit light or dark preference. Open chat terminals update immediately.
 
 Use **Animations** to turn transitions off or pick **Slow**, **Normal** or **Fast**. GTK’s reduced motion preference takes precedence. Appearance and motion are saved in `theme` and `motion` under `$XDG_CONFIG_HOME/ryn` (normally `~/.config/ryn`).

@@ -46,10 +46,8 @@ fn path_field(dialog: &gtk::Window, title: &'static str, input: &Entry, folder: 
     row.pack_start(input, true, true, 0);
     let browse = action("Browse…");
     browse.connect_clicked(clone!(@weak dialog, @weak input => move |_| {
-        let picker = gtk::FileChooserNative::new(Some(title), Some(&dialog),
-            if folder { gtk::FileChooserAction::SelectFolder } else { gtk::FileChooserAction::Open },
-            Some("Choose"), Some("Cancel"));
-        if picker.run() == gtk::ResponseType::Accept && let Some(path) = picker.filename() {
+        let mode=if folder{crate::picker::Mode::Folder}else{crate::picker::Mode::File};
+        if let Some(path)=crate::picker::choose(&dialog,title,"Choose",mode,path_input(&input.text())){
             input.set_text(&path.to_string_lossy());
         }
     }));

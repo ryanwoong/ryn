@@ -10,6 +10,7 @@ mod icons;
 mod landing;
 mod memory;
 mod modal;
+mod picker;
 mod preferences;
 mod profile;
 mod projects;
@@ -257,17 +258,13 @@ impl App {
     }
 
     fn choose(self: &Rc<Self>) {
-        let picker = gtk::FileChooserNative::new(
-            Some("Add project"),
-            Some(&self.ui.window),
-            gtk::FileChooserAction::SelectFolder,
-            Some("Add project"),
-            Some("Cancel"),
-        );
-        picker.set_current_folder(glib::home_dir());
-        if picker.run() == gtk::ResponseType::Accept
-            && let Some(path) = picker.filename()
-        {
+        if let Some(path) = picker::choose(
+            &self.ui.window,
+            "Add project",
+            "Add project",
+            picker::Mode::Folder,
+            None,
+        ) {
             self.add_project(&path);
         }
     }

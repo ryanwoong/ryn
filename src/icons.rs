@@ -7,6 +7,8 @@ use std::f64::consts::PI;
 pub enum Icon {
     Mark,
     Alert,
+    File,
+    Up,
     Moon,
     Settings,
     Chevron,
@@ -56,6 +58,15 @@ pub fn surface(shape: Icon, size: i32) -> ImageSurface {
     surface
 }
 
+pub fn tinted(shape: Icon, size: i32, widget: &impl IsA<gtk::Widget>) -> gtk::gdk_pixbuf::Pixbuf {
+    let surface = ImageSurface::create(Format::ARgb32, size, size).unwrap();
+    let cr = Context::new(&surface).unwrap();
+    let color = widget.style_context().lookup_color("ryn_icon").unwrap();
+    cr.set_source_rgba(color.red(), color.green(), color.blue(), color.alpha());
+    paint(shape, &cr, size);
+    gtk::gdk::pixbuf_get_from_surface(&surface, 0, 0, size, size).unwrap()
+}
+
 fn paint(shape: Icon, c: &Context, size: i32) {
     c.scale(size as f64 / 24., size as f64 / 24.);
     c.set_line_width(1.75);
@@ -70,6 +81,21 @@ fn paint(shape: Icon, c: &Context, size: i32) {
             c.arc(12., 12., 9., 0., 2. * PI);
             line(12., 7., 12., 13.);
             line(12., 16.5, 12., 16.5);
+        }
+        File => {
+            c.move_to(5., 3.);
+            c.line_to(14., 3.);
+            c.line_to(19., 8.);
+            c.line_to(19., 21.);
+            c.line_to(5., 21.);
+            c.close_path();
+            line(14., 3., 14., 8.);
+            c.line_to(19., 8.);
+        }
+        Up => {
+            line(5., 11., 12., 4.);
+            c.line_to(19., 11.);
+            line(12., 4., 12., 20.);
         }
         Settings => {
             c.translate(12., 12.);
