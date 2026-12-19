@@ -7,12 +7,25 @@ use crate::{
 use serde_json::{Value, json};
 use tokio::process::Command;
 
-pub fn terminal(launch: &mut Launch, kind: Profile, model: &str, instructions: &str) {
+pub fn terminal(launch: &mut Launch, agent: &Agent, instructions: &str) {
+    let kind = agent.kind;
+    let model = &agent.options.model;
     if !matches!(kind, Profile::Codex | Profile::Claude) {
         return;
     }
     if !model.is_empty() {
         launch.argv.extend(["--model".into(), model.into()]);
+    }
+    let effort = &agent.options.reasoning;
+    if !effort.is_empty() {
+        if kind == Profile::Claude {
+            launch.argv.extend(["--effort".into(), effort.into()]);
+        } else {
+            launch.argv.extend([
+                "-c".into(),
+                format!("model_reasoning_effort={}", json!(effort)).into(),
+            ]);
+        }
     }
     if !instructions.is_empty() {
         if kind == Profile::Claude {
@@ -204,6 +217,9 @@ async fn claude(turn: &Turn, mut cmd: Command, server: Value, input: Value) -> R
     if !turn.agent.options.model.is_empty() {
         cmd.args(["--model", &turn.agent.options.model]);
     }
+    if !turn.agent.options.reasoning.is_empty() {
+        cmd.args(["--effort", &turn.agent.options.reasoning]);
+    }
     if !turn.remote.is_empty() {
         cmd.args(["--resume", &turn.remote]);
     }
@@ -286,9 +302,11 @@ async fn codex(turn: &Turn, cmd: Command, server: Value, input: Vec<Value>) -> R
         remote: id.into(),
         ..Default::default()
     };
-    process
-        .send(rpc(3, "turn/start", json!({"threadId":id,"input":input})))
-        .await?;
+    let mut params = json!({"threadId":id,"input":input});
+    if !turn.agent.options.reasoning.is_empty() {
+        params["effort"] = turn.agent.options.reasoning.clone().into();
+    }
+    process.send(rpc(3, "turn/start", params)).await?;
     loop {
         let v = process.read().await?;
         if v["id"] == 3 && v.get("error").is_some() {
@@ -362,6 +380,8 @@ mod tests {
         let path = temp.path().join("agent");
         std::fs::write(&path, script).unwrap();
         let mut agent = Agent::from(kind);
+        agent.options.model = "chosen".into();
+        agent.options.reasoning = "high".into();
         agent.custom = Some(Config {
             executable: "/bin/sh".into(),
             arguments: shell_words::quote(path.to_str().unwrap()).into_owned(),
@@ -399,6 +419,33 @@ mod tests {
     }
 
     #[test]
+    fn terminal_model_and_effort_are_optional() {
+        for kind in [Profile::Codex, Profile::Claude] {
+            let mut launch = Launch {
+                argv: vec![],
+                environment: Default::default(),
+            };
+            let mut agent = Agent::from(kind);
+            terminal(&mut launch, &agent, "");
+            assert!(launch.argv.is_empty());
+            agent.options.model = "chosen".into();
+            agent.options.reasoning = "high".into();
+            terminal(&mut launch, &agent, "");
+            let expected = if kind == Profile::Codex {
+                [
+                    "--model",
+                    "chosen",
+                    "-c",
+                    r#"model_reasoning_effort="high""#,
+                ]
+            } else {
+                ["--model", "chosen", "--effort", "high"]
+            };
+            assert_eq!(launch.argv, expected);
+        }
+    }
+
+    #[test]
     fn codex_resumes_and_relays_approval_decisions() {
         let out = fixture(
             Profile::Codex,
@@ -410,8 +457,10 @@ mod tests {
             read -r initialized
             read -r start
             case "$start" in *thread/resume*'fixture instructions'*prior*) ;; *) exit 2;; esac
+            case "$start" in *'"model":"chosen"'*) ;; *) exit 2;; esac
             echo '{"id":2,"result":{"thread":{"id":"prior"}}}'
             read -r input
+            case "$input" in *'"effort":"high"'*) ;; *) exit 2;; esac
             echo '{"id":42,"method":"item/commandExecution/requestApproval","params":{"command":"test"}}'
             read -r reply
             case "$reply" in *decline*) ;; *) exit 3;; esac
@@ -430,7 +479,7 @@ mod tests {
             Profile::Claude,
             r#"
             set -eu
-            case "$*" in *--append-system-prompt*'fixture instructions'*'--resume prior'*--mcp-config*) ;; *) exit 2;; esac
+            case "$*" in *--append-system-prompt*'fixture instructions'*'--model chosen --effort high'*'--resume prior'*--mcp-config*) ;; *) exit 2;; esac
             read -r input
             echo '{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"Write"}}'
             read -r reply

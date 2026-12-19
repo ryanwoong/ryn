@@ -520,12 +520,7 @@ impl App {
         glib::MainContext::default().spawn_local(async move {
             let result = gtk::gio::spawn_blocking(move || {
                 let launch = profile.prepare(&folder).map(|mut launch| {
-                    runtime::cli::terminal(
-                        &mut launch,
-                        profile.kind,
-                        &profile.options.model,
-                        &instructions,
-                    );
+                    runtime::cli::terminal(&mut launch, &profile, &instructions);
                     launch
                 });
                 (profile, folder, launch)
