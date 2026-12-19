@@ -88,13 +88,12 @@ fn session_action(row: &gtk::Box, action: &str) {
 fn rename_session(row: &gtk::Box, name: &str) {
     session_action(row, "Rename");
     let editor = record_editor("Rename session");
-    let input = find_widget::<gtk::TextView>(editor.upcast_ref()).unwrap();
+    let input = find_widget::<gtk::Entry>(editor.upcast_ref()).unwrap();
     let save = labeled_button(editor.upcast_ref(), "Save").unwrap();
     assert!(!save.is_sensitive());
-    let buffer = input.buffer().unwrap();
-    buffer.set_text("  ");
+    input.set_text("  ");
     assert!(!save.is_sensitive());
-    buffer.set_text(name);
+    input.set_text(name);
     assert!(save.is_sensitive());
     save.emit_clicked();
     assert!(!editor.is_visible());
@@ -1387,9 +1386,10 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     app.focus_chat(&worker);
     session_action(&worker.row, "Rename");
     let editor = record_editor("Rename session");
-    let input = find_widget::<gtk::TextView>(editor.upcast_ref()).unwrap();
-    assert_eq!(preferences::content(&input), "ryn local");
-    input.buffer().unwrap().set_text("Unfinished name");
+    let input = find_widget::<gtk::Entry>(editor.upcast_ref()).unwrap();
+    assert_eq!(input.text(), "ryn local");
+    assert_eq!(input.selection_bounds(), Some((0, 9)));
+    input.set_text("Unfinished name");
     for exit in ["Cancel", "Escape", "Backdrop", "Close"] {
         glib::idle_add_local_once(move || {
             let prompt = record_editor("Are you sure?");
@@ -1411,7 +1411,7 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
                 .emit_clicked(),
         }
         assert_eq!(editor.is_visible(), exit != "Close");
-        assert_eq!(preferences::content(&input), "Unfinished name");
+        assert_eq!(input.text(), "Unfinished name");
     }
     assert!(has_label(worker.row.upcast_ref(), "ryn local"));
     rename_session(&worker.row, "Check files");

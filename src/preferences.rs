@@ -68,7 +68,7 @@ fn check(container: &Box, title: &str, on: bool) -> CheckButton {
     container.add(&c);
     c
 }
-pub(crate) fn text(container: &Box, title: &str, body: &str) -> TextView {
+fn text(container: &Box, title: &str, body: &str) -> TextView {
     container.add(&label(title, "section"));
     editor(container, body)
 }
@@ -95,7 +95,7 @@ fn editor(container: &Box, body: &str) -> TextView {
     container.add(&scroll);
     t
 }
-pub(crate) fn content(t: &TextView) -> String {
+fn content(t: &TextView) -> String {
     let b = t.buffer().unwrap();
     b.text(&b.start_iter(), &b.end_iter(), false)
         .unwrap_or_default()

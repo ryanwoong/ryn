@@ -166,9 +166,12 @@ fn rename_session(
 ) {
     let panel = Panel::new(parent, Icon::Edit, "Rename session", 420);
     let form = styled(Box::new(Vertical, 8), "workspace-form");
-    let input = crate::preferences::text(&form, "Session name", title);
-    input.set_accepts_tab(false);
-    let buffer = input.buffer().unwrap();
+    let heading = label("Session name", "section");
+    let input = styled(gtk::Entry::new(), "agent-entry");
+    input.set_text(title);
+    heading.set_mnemonic_widget(Some(&input));
+    form.add(&heading);
+    form.add(&input);
     let error = label("", "error");
     error.set_no_show_all(true);
     error.set_line_wrap(true);
@@ -181,15 +184,16 @@ fn rename_session(
     panel.draft.track(&input);
     crate::modal::guard_dismissal(dialog, &panel.draft);
     let original = title.to_owned();
-    let session_name = |view: &gtk::TextView| {
-        crate::preferences::content(view)
+    let session_name = |input: &gtk::Entry| {
+        input
+            .text()
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")
     };
     apply.set_sensitive(false);
-    buffer.connect_changed(clone!(@weak input, @weak apply, @weak error => move |_| {
-        let name = session_name(&input);
+    input.connect_changed(clone!(@weak apply, @weak error => move |input| {
+        let name = session_name(input);
         apply.set_sensitive(!name.is_empty() && name != original);
         error.hide();
     }));
@@ -208,7 +212,7 @@ fn rename_session(
     }));
     dialog.show_all();
     input.grab_focus();
-    buffer.select_range(&buffer.start_iter(), &buffer.end_iter());
+    input.select_region(0, -1);
 }
 
 pub fn session_menu(
