@@ -70,6 +70,16 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     custom_panels(&app);
     assert!(app.ui.landing.page.is_child_visible());
     assert!(app.ui.orchestrator.is_visible());
+    let sidebar = app.ui.sidebar.child().and_downcast::<gtk::Box>().unwrap();
+    assert!(!has_label(sidebar.upcast_ref(), "Home"));
+    let rows = sidebar.children();
+    assert_eq!(&rows[0], app.ui.orchestrator.upcast_ref::<gtk::Widget>());
+    assert_eq!(
+        &rows[rows.len() - 2],
+        app.ui.archive_button.upcast_ref::<gtk::Widget>()
+    );
+    assert_eq!(rows.last(), Some(app.ui.preferences.upcast_ref()));
+
     app.ui.orchestrator.emit_clicked();
     assert!(app.ui.main_setup.is_child_visible());
     assert!(app.chats.borrow().is_empty());
@@ -81,7 +91,10 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     assert!(!has_dialog_backdrop(&app.ui.window));
     app.close_settings();
     assert!(app.ui.main_setup.is_child_visible());
-    app.ui.go_home.emit_clicked();
+    app.key_press(
+        gdk::keys::constants::H,
+        gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK,
+    );
     assert!(!app.ui.project_crumb.is_visible());
     assert!(!app.ui.shell.is_visible());
     assert!(app.folder.borrow().is_none());
@@ -96,7 +109,7 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     assert!(app.ui.composer.is_child_visible());
     assert!(app.ui.project_crumb.is_visible());
     assert_eq!(app.folder.borrow().as_ref(), Some(&initial));
-    app.ui.go_home.emit_clicked();
+    app.ui.choose.emit_clicked();
     assert!(app.ui.landing.page.is_child_visible());
     assert!(app.folder.borrow().is_none());
     let link = app.project_links.borrow()[0].1.folder.clone();

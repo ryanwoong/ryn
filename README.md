@@ -11,7 +11,7 @@ cargo run --locked
 cargo run --locked -- ~/repos/my-project
 ```
 
-On startup, **Home** lists only projects you have added. Select **Add project** to register an existing folder. A folder passed on the command line opens directly if registered, otherwise ryn asks before adding it. Starting ryn inside a repository never registers that folder automatically.
+On startup, **Home** lists only projects you have added. Press **Ctrl + Shift + H** to return to Home. Select **Add project** to register an existing folder. A folder passed on the command line opens directly if registered, otherwise ryn asks before adding it. Starting ryn inside a repository never registers that folder automatically.
 
 Select a project in Home or the sidebar to return to its last active session. If none is open, ryn shows chat options. Click the **+** beside the project to open a new chat immediately with its default profile. The sidebar **+** appears on hover. Right-click a project to choose chat options first. Open chats and terminals appear under their folder in the sidebar. Use the × on a Home row to remove its saved path. Files, active sessions and agent history stay intact.
 
@@ -40,7 +40,7 @@ Ryn Native uses `POST /chat/completions`, with JSON or server-sent event respons
 
 In **Workspace → Projects**, pick a registered folder and set its default profile, optional model and instructions. You can limit allowed profiles, disable project memory or exclude the folder from the orchestrator. Explicit profile choices use that profile’s own model unless a model is explicitly requested. Otherwise the project default takes priority over the first global profile. Saved references follow profile renames. If a selected profile is removed, choose a replacement.
 
-Open **Orchestrator** directly below **Home** for the main chat. It is always available, even before adding a project. Create a profile there if needed. The chat uses your global default unless you select a profile and optional model in **Settings → Workspace → Orchestrator**. You can also work directly in project chats without using the orchestrator. For example, ask “Use Claude CCR in Website to review the navbar. Use the default profile in Backend to check the login flow.” Review each requested action. Open any worker from **Tasks** or the sidebar, interrupt a running turn with **Stop**, or send your own message when the chat is idle. **Enter** sends and **Shift + Enter** adds a line. Reopen a managed project conversation from **Archive → Restore**.
+Open **Orchestrator** at the top of the sidebar for the main chat. It is always available, even before adding a project. Create a profile there if needed. The chat uses your global default unless you select a profile and optional model in **Settings → Workspace → Orchestrator**. You can also work directly in project chats without using the orchestrator. For example, ask “Use Claude CCR in Website to review the navbar. Use the default profile in Backend to check the login flow.” Review each requested action. Open any worker from **Tasks** or the sidebar, interrupt a running turn with **Stop**, or send your own message when the chat is idle. **Enter** sends and **Shift + Enter** adds a line. Reopen a managed project conversation from **Archive → Restore**.
 
 The main conversation persists across restarts. Use the controls below the text area in any managed chat to choose a profile, model and reasoning effort. The check marks your current selection. Changing profiles keeps your draft and uses the new profile’s model and effort. Choosing a different model resets effort to its default. Project chat selections stay with that conversation. **Manage profiles…** opens profile settings.
 
@@ -139,7 +139,7 @@ Adjust the paths, arguments and mappings for your setup. Start the router separa
 
 ## Archive
 
-Use **×** on a project chat or press **Ctrl + Shift + W** to end the session. Saved conversations leave the sidebar and appear in **Archive**. Open **Archive** or press **Ctrl + Shift + Y** to search by title, project or profile. Select a row to read the messages.
+Use **×** on a project chat or press **Ctrl + Shift + W** to end the session. Saved conversations leave the sidebar and appear in **Archive**. Open **Archive** above Settings or press **Ctrl + Shift + Y** to search by title, project or profile. Select a row to read the messages.
 
 - **Restore** reopens a managed chat under its project with its saved conversation, model and effort. For Codex and Claude terminals, Ryn uses the original CLI session ID and profile. The project must be registered and the original session must still be available to the CLI. You can read the archived messages even if the original files are gone.
 - **Delete permanently** removes the chat, its messages, summaries and usage records from Ryn after confirmation. It leaves project files, separately saved memories and provider history intact.

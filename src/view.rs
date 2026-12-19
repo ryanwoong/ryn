@@ -131,7 +131,6 @@ pub struct View {
     pub shell: Button,
     pub project_crumb: Box,
     pub landing: Landing,
-    pub go_home: Button,
     pub archive_button: Button,
     pub orchestrator: Button,
     pub main_setup: Box,
@@ -269,17 +268,15 @@ impl View {
         sidebar.set_hexpand(false);
         let shell = nav(Shell, "Open terminal", "Ctrl ⇧ T");
         let landing = Landing::new();
-        let go_home = nav(Home, "Home", "Ctrl ⇧ H");
-        sidebar.add(&go_home);
         let orchestrator = nav(Mark, "Orchestrator", "");
         sidebar.add(&orchestrator);
-        let archive_button = nav(Archive, "Archive", "Ctrl ⇧ Y");
-        sidebar.add(&archive_button);
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.add(&landing.sidebar);
         sidebar.pack_start(&scroll, true, true, 0);
         sidebar.add(&shell);
+        let archive_button = nav(Archive, "Archive", "Ctrl ⇧ Y");
+        sidebar.add(&archive_button);
         let preferences = nav(Icon::Settings, "Settings", "Ctrl ,");
         sidebar.add(&preferences);
         let sidebar = transitions::slide(&sidebar);
@@ -356,7 +353,6 @@ impl View {
             page_title,
             shell,
             landing,
-            go_home,
             archive_button,
             orchestrator,
             main_setup,

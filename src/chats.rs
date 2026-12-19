@@ -239,7 +239,6 @@ impl App {
         }
         self.go_home();
         let ui = &self.ui;
-        highlight(&ui.go_home, false);
         highlight(&ui.orchestrator, true);
         ui.page_title.set_text("Orchestrator");
         let choose = self.has_managed_profile();
@@ -339,7 +338,6 @@ impl App {
         }
         self.folder.replace(c.folder.clone());
         self.update_navigation(None);
-        highlight(&self.ui.go_home, false);
         highlight(&self.ui.orchestrator, c.folder.is_none());
         highlight(&c.row, true);
         self.ui.page_title.set_text(if c.folder.is_some() {

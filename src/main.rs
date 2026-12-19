@@ -151,9 +151,8 @@ impl App {
         }));
         ui.archive_button
             .connect_clicked(clone!(@weak app => move |_| app.show_archive()));
-        for button in [&ui.go_home, &ui.choose] {
-            button.connect_clicked(clone!(@weak app => move |_| app.go_home()));
-        }
+        ui.choose
+            .connect_clicked(clone!(@weak app => move |_| app.go_home()));
         for button in [&ui.landing.add, &ui.landing.quick_add] {
             button.connect_clicked(clone!(@weak app => move |_| app.choose()));
         }
@@ -487,7 +486,6 @@ impl App {
         ui.shell.set_visible(project);
         ui.project_crumb.set_visible(active.is_some());
         highlight(&ui.archive_button, false);
-        highlight(&ui.go_home, active.is_none());
         for (path, link) in self.project_links.borrow().iter() {
             highlight(&link.row, active.as_ref() == Some(path));
         }

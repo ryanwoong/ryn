@@ -24,7 +24,6 @@ impl App {
     fn archive_page(&self, title: &str) -> &gtk::Box {
         self.go_home();
         let ui = &self.ui;
-        highlight(&ui.go_home, false);
         highlight(&ui.archive_button, true);
         ui.page_title.set_text(title);
         for child in ui.archive.children() {
