@@ -903,7 +903,8 @@ window.ryn decoration {
   border-radius: 16px;
   box-shadow: 0 2px 9px alpha(@ryn_shadow, 0.12);
 }
-.ryn .chat-composer.selected {
+.ryn .project-chat .chat-composer.selected,
+.ryn.keyboard-navigation .chat-composer.selected {
   border-color: @ryn_selection_edge;
   box-shadow: 0 0 0 3px alpha(@ryn_primary, 0.09);
 }

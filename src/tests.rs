@@ -1023,6 +1023,10 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     let list = find_widget::<gtk::ListBox>(parent.page.upcast_ref()).unwrap();
     let composer = parent.page.children().last().unwrap().clone();
     let entry = find_widget::<gtk::TextView>(&composer).unwrap();
+    assert_eq!(
+        app.ui.window.focused_widget().as_ref(),
+        Some(entry.upcast_ref())
+    );
     let choose = |composer: &gtk::Widget, button: &str, option: &str, excluded: &str| {
         assert!(click_label(composer, button));
         let menu = gtk::grab_get_current().unwrap();

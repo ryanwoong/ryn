@@ -393,6 +393,9 @@ impl App {
         }
         let db = History::open(&self.data)?;
         let page = styled(gtk::Box::new(Vertical, 12), "chat-page");
+        if id != MAIN {
+            page.style_context().add_class("project-chat");
+        }
         let top = styled(gtk::Box::new(Horizontal, 8), "chat-toolbar");
         let profile = chat_button(
             "chat-choice",
