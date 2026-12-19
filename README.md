@@ -11,9 +11,9 @@ cargo run --locked
 cargo run --locked -- ~/repos/my-project
 ```
 
-On startup, **Home** lists only projects you have added. Press **Ctrl + Shift + H** to return to Home. Select **Add project** to register an existing folder. A folder passed on the command line opens directly if registered, otherwise ryn asks before adding it. Starting ryn inside a repository never registers that folder automatically.
+On startup, **Home** lists only projects you have added. Press **Ctrl + Shift + H** to return to Home. Select **Add project** to register an existing folder. Passing a folder on the command line focuses its **+** button on Home. If the folder isn’t registered, ryn asks before adding it. Starting ryn inside a repository never registers that folder automatically.
 
-Select a project in Home or the sidebar to return to its last active session. If none is open, ryn shows chat options. Click the **+** beside the project to open a new chat immediately with its default profile. The sidebar **+** appears on hover. Right-click a project to choose chat options first. Open chats and terminals appear under their folder in the sidebar. Use the × on a Home row to remove its saved path. Files, active sessions and agent history stay intact.
+Click a project folder in Home or the sidebar to collapse or expand its sidebar list of chats and terminals. Your current session stays open. Click a session to switch to it, or click **+** beside a project to start a chat with its default profile. The sidebar **+** appears on hover. Use the × on a Home row to remove its saved path. Files, active sessions and agent history stay intact.
 
 Confirmations, approvals, alerts, editors and file pickers open inside the main window. In a picker, use **Ctrl + L** to enter a path, **Ctrl + F** to filter the current folder, **Ctrl + H** to show hidden items and **Alt + ↑** to go up a directory. Double-click a folder to open it. Select a folder once to choose it, or leave the selection empty to use the current folder. Press **Esc** to cancel.
 
@@ -85,13 +85,13 @@ Authentication stays with the installed harness. Use credentials authorized for 
 
 ## Agent profiles
 
-Open **Settings → Agents → Agent profiles → Add profile** or create your first profile from **New chat**. Choose an agent, give the profile a unique name and click **Create profile**. Select **Make default** to change the launcher for future chats. The first profile is the default. The pencil opens editing and removal. Removing the default promotes the next profile.
+Open **Settings → Agents → Agent profiles → Add profile** or click **+** beside a project to create your first profile. Choose an agent, give the profile a unique name and click **Create profile**. Select **Make default** to change the launcher for future chats. The first profile is the default. The pencil opens editing and removal. Removing the default promotes the next profile.
 
 - **Codex** and **Claude** support local chat history. Use **Default** for your CLI login. Set an optional CLI config folder for a separate account. This sets `CODEX_HOME` or `CLAUDE_CONFIG_DIR` for checks, sign-in and chats.
 - Choose **Custom** under **Configuration** to change how Codex or Claude starts while keeping chat capture. For direct terminal chats, ryn adds `--no-daemon` to Codex and `--session-id <uuid>` to Claude.
 - Choose **Custom** under **Agent** for another program or wrapper. ryn launches it in a project terminal with the arguments you specify. These sessions have no chat capture. An optional config folder sets `XDG_CONFIG_HOME`.
 
-Right-click a project to open **New chat** options. The profile button opens the profile list. The adjacent arrow selects a one-off profile or opens project defaults. Pick the model and effort before clicking **Start chat**. Once a terminal chat starts, use the CLI’s own controls. **Open terminal** launches your local shell. Drag the main title bar to move the window. Dialogs open centered over a blurred background and have no drag handles. Escape or a click outside closes Settings and discards unsaved edits.
+Right-click a project to start a chat with a specific profile, open a terminal in that folder or edit **Project defaults**. Choose the model and effort in a managed chat or use the CLI’s own controls in a terminal chat. Drag the main title bar to move the window. Dialogs open centered over a blurred background and have no drag handles. Escape or a click outside closes Settings and discards unsaved edits.
 
 ### Custom configuration
 
