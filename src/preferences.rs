@@ -8,6 +8,7 @@ use crate::{
     history::History,
     icons::{Icon, icon},
     profile::{Agent, Profile},
+    runtime::models::Catalog,
     tools::TOOLS,
     view::{button, label, styled},
     workspace::{MAIN, Options, Policy, Project, ROLE, Result, Workspace},
@@ -223,13 +224,135 @@ impl Permissions {
     }
 }
 
+pub struct ProviderModels {
+    pub combo: ComboBoxText,
+    catalog: std::cell::RefCell<Catalog>,
+    request: std::cell::Cell<u64>,
+}
+
+impl ProviderModels {
+    fn selected(&self) -> Result<String> {
+        let id = pick(&self.combo);
+        let catalog = self.catalog.borrow();
+        if !catalog.models.iter().any(|item| item.id == id) {
+            return Err("Choose a model from the selected provider.".into());
+        }
+        Ok(id)
+    }
+
+    fn populate(&self, list: Catalog) {
+        let model = &self.combo;
+        let current = pick(model);
+        model.remove_all();
+        for item in &list.models {
+            model.append(Some(&item.id), &item.id);
+        }
+        let only = list.models.len() == 1;
+        self.catalog.replace(list);
+        if current.is_empty() && only {
+            model.set_active(Some(0));
+        } else if !model.set_active_id(Some(&current)) {
+            // Keep the draft unchanged if discovery can no longer find the saved ID.
+            model.prepend(Some(&current), "Choose a model");
+            model.set_active(Some(0));
+        }
+        model.set_sensitive(true);
+    }
+
+    fn new(app: &Rc<App>, row: &Box, provider: &ComboBoxText, saved: &str) -> Rc<Self> {
+        let initial = if saved.is_empty() {
+            "Choose a model"
+        } else {
+            saved
+        };
+        let model = dropdown([(saved.into(), initial.into())], saved);
+        model.set_sensitive(false);
+        let status = label("", "muted");
+        status.set_line_wrap(true);
+        status.set_max_width_chars(60);
+        row.pack_start(&status, true, true, 0);
+        let refresh = crate::view::tool(Icon::Refresh, "Refresh models");
+        row.add(&refresh);
+
+        let models = Rc::new(Self {
+            combo: model.clone(),
+            catalog: Default::default(),
+            request: Default::default(),
+        });
+        model.connect_changed(clone!(@weak status, @weak models => move |model| {
+            let list = models.catalog.borrow();
+            let id = pick(model);
+            if let Some(item) = list.models.iter().find(|item| item.id == id) {
+                let limits = item.limits.summary();
+                status.set_text(if limits.is_empty() {
+                    "This provider didn’t report token limits for this model."
+                } else {
+                    &limits
+                });
+            } else if !list.models.is_empty() {
+                status.set_text(if id.is_empty() {
+                    "Choose a model from this provider."
+                } else {
+                    "The previous model is unavailable. Choose another model."
+                });
+            }
+        }));
+
+        let load = clone!(@weak app, @weak provider, @weak status, @weak refresh, @weak models => move || {
+            models.catalog.take();
+            let version = models.request.get() + 1;
+            models.request.set(version);
+            let id = pick(&provider);
+            models.combo.set_sensitive(false);
+            refresh.set_sensitive(!id.is_empty());
+            let workspace = match Workspace::load(&app.config) {
+                Ok(workspace) => workspace,
+                Err(e) => return status.set_text(&e),
+            };
+            let Some(connection) = workspace.providers.get(&id).cloned() else {
+                return status.set_text("Choose a saved provider to see its models.");
+            };
+            refresh.set_sensitive(false);
+            status.set_text("Loading models…");
+            glib::MainContext::default().spawn_local(clone!(@weak models, @weak refresh, @weak status => async move {
+                let result = gtk::gio::spawn_blocking(move || crate::runtime::catalog(&connection)).await;
+                if version != models.request.get() {
+                    return;
+                }
+                refresh.set_sensitive(true);
+                let Ok(Ok(list)) = result else {
+                    return status.set_text("Couldn’t load models. Check the provider and try again.");
+                };
+                if list.models.is_empty() {
+                    return status.set_text("This provider returned no models.");
+                }
+                models.populate(list);
+            }));
+        });
+        row.connect_map(clone!(@strong load, @weak models => move |_| {
+            if models.request.get() == 0 {
+                load();
+            }
+        }));
+        refresh.connect_clicked(clone!(@strong load => move |_| load()));
+        provider.connect_changed(clone!(@weak model => move |_| {
+            model.remove_all();
+            model.append(Some(""), "Choose a model");
+            model.set_active(Some(0));
+            load();
+        }));
+        models
+    }
+}
+
 pub struct ProfileFields {
     pub connection: Box,
+    pub discovery: Box,
     pub generation: Box,
     pub instructions: Box,
     provider: ComboBoxText,
     pub cli_model: Entry,
-    pub native_model: Entry,
+    pub native_model: Rc<ProviderModels>,
     prompt: TextView,
     temperature: Entry,
     output: Entry,
@@ -259,7 +382,13 @@ impl ProfileFields {
         add.connect_clicked(clone!(@weak app, @weak dialog, @weak provider => move |_| {
             app.add_profile_provider(&dialog, &provider);
         }));
-        let native_model = input(if native { &o.model } else { "" }, "Model ID");
+        let discovery = Box::new(Horizontal, 10);
+        let native_model = ProviderModels::new(
+            app,
+            &discovery,
+            &provider,
+            if native { &o.model } else { "" },
+        );
         let generation = Box::new(Vertical, 16);
         let probe = action(&generation, "Test instructions and tools");
         let status = label(
@@ -277,10 +406,10 @@ impl ProfileFields {
             let Some(endpoint) = connections.get(&pick(&provider)).cloned() else {
                 return status.set_text("Choose a saved provider.");
             };
-            let id = native_model.text().trim().to_owned();
-            if id.is_empty() {
-                return status.set_text("Enter a model ID first.");
-            }
+            let id = match native_model.selected() {
+                Ok(id) => id,
+                Err(e) => return status.set_text(&e),
+            };
             status.set_text("Testing the selected model…");
             b.set_sensitive(false);
             let button = b.clone();
@@ -348,6 +477,7 @@ impl ProfileFields {
         let permissions = Permissions::new(&instructions, &o.permissions, false);
         Self {
             connection,
+            discovery,
             generation,
             instructions,
             provider,
@@ -368,7 +498,7 @@ impl ProfileFields {
             return Ok(Options::default());
         }
         let (provider, model) = if kind == Profile::Native {
-            (pick(&self.provider), self.native_model.text().trim().into())
+            (pick(&self.provider), self.native_model.selected()?)
         } else {
             (String::new(), self.cli_model.text().trim().into())
         };

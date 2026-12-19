@@ -34,6 +34,19 @@ fn has_label(widget: &gtk::Widget, text: &str) -> bool {
             .is_some_and(|c| c.children().iter().any(|child| has_label(child, text)))
 }
 
+fn labeled_combo(widget: &gtk::Widget, text: &str) -> Option<gtk::ComboBoxText> {
+    if let Some(label) = widget.downcast_ref::<gtk::Label>()
+        && label.text() == text
+    {
+        return label.mnemonic_widget().and_downcast();
+    }
+    widget
+        .downcast_ref::<gtk::Container>()?
+        .children()
+        .iter()
+        .find_map(|child| labeled_combo(child, text))
+}
+
 fn labeled_button(widget: &gtk::Widget, text: &str) -> Option<gtk::Button> {
     if let Some(button) = widget.downcast_ref::<gtk::Button>()
         && find_widget::<gtk::Label>(widget).is_some_and(|label| label.text() == text)
@@ -1065,6 +1078,66 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     assert!(!group.is_visible());
     app.open_settings(false);
     assert_eq!(app.ui.settings.tabs.current_page(), Some(0));
+    app.open_settings(true);
+    app.edit_agent(Some(0));
+    let profile = record_editor("Edit profile");
+    wait_for(|| {
+        has_label(
+            profile.upcast_ref(),
+            "128,000 context tokens · 8,192 max output tokens",
+        )
+    });
+    let model = labeled_combo(profile.upcast_ref(), "Model").unwrap();
+    assert!(model.is_mapped());
+    assert!(!model.has_entry());
+    assert_eq!(model.active_id().as_deref(), Some("main"));
+    assert_eq!(model.model().unwrap().iter_n_children(None), 3);
+    assert!(!model.set_active_id(Some("manual")));
+    assert!(model.set_active_id(Some("worker")));
+    assert!(has_label(profile.upcast_ref(), "32,768 context tokens"));
+    assert!(click_label(
+        profile.upcast_ref(),
+        "Generation and external tools"
+    ));
+    assert!(click_label(profile.upcast_ref(), "Back to profile"));
+    assert_eq!(model.active_id().as_deref(), Some("worker"));
+    let provider = find_widget::<gtk::ComboBoxText>(profile.upcast_ref()).unwrap();
+    assert!(provider.set_active_id(Some("")));
+    assert!(!model.is_sensitive());
+    assert!(!model.set_active_id(Some("worker")));
+    assert!(!has_label(profile.upcast_ref(), "32,768 context tokens"));
+    assert!(provider.set_active_id(Some("fixture")));
+    assert!(!model.is_sensitive());
+    wait_for(|| model.is_sensitive());
+    assert_eq!(model.active_id().as_deref(), Some(""));
+    assert!(click_label(profile.upcast_ref(), "Save changes"));
+    assert!(has_label(
+        profile.upcast_ref(),
+        "Choose a model from the selected provider."
+    ));
+    assert!(model.set_active_id(Some("main")));
+    click_backdrop(&app.ui.window, false);
+    wait_for(|| !profile.is_visible());
+    app.agents.borrow_mut()[0].options.model = "retired".into();
+    app.edit_agent(Some(0));
+    app.agents.borrow_mut()[0].options.model = "main".into();
+    let retired = record_editor("Edit profile");
+    wait_for(|| {
+        has_label(
+            retired.upcast_ref(),
+            "The previous model is unavailable. Choose another model.",
+        )
+    });
+    let replacement = labeled_combo(retired.upcast_ref(), "Model").unwrap();
+    assert_eq!(replacement.active_text().as_deref(), Some("Choose a model"));
+    assert!(click_label(retired.upcast_ref(), "Save changes"));
+    assert!(has_label(
+        retired.upcast_ref(),
+        "Choose a model from the selected provider."
+    ));
+    click_backdrop(&app.ui.window, false);
+    wait_for(|| !retired.is_visible());
+    app.open_settings(false);
     let page = &app.ui.settings.workspace.page;
     let permissions = find_widget::<gtk::Revealer>(page.upcast_ref()).unwrap();
     assert!(!permissions.reveals_child());

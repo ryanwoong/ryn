@@ -318,11 +318,14 @@ impl App {
         let name = entry("", if index.is_some() { &agent.name } else { "" });
         name.set_max_length(40);
         let cli_model = field("Model", &fields.cli_model);
-        let native_model = field("Model", &fields.native_model);
+        let native_model = field("Model", &fields.native_model.combo);
         optional(&cli_model);
         optional(&native_model);
         let identity = columns(&[&field("Profile name", &name), &cli_model, &native_model]);
         setup.add(&identity);
+        let discovery = fields.discovery.clone();
+        optional(&discovery);
+        setup.add(&discovery);
 
         let terminal = mode("Terminal", "Use the CLI directly.", None);
         let managed = mode(
@@ -473,7 +476,7 @@ impl App {
         let update = clone!(
             @weak app, @weak native, @weak claude, @weak other, @weak custom,
             @weak name, @weak help, @weak cli_model, @weak native_model, @weak chat_mode,
-            @weak connection, @weak cli_link, @weak generation_link,
+            @weak connection, @weak discovery, @weak cli_link, @weak generation_link,
             @weak instructions_link, @weak directory, @weak configuration, @weak cli_hint,
             @weak custom_command, @weak cli_command, @weak command, @weak executable, @weak advanced
             => move || {
@@ -503,6 +506,7 @@ impl App {
             native_model.set_visible(local);
             chat_mode.set_visible(cli);
             connection.set_visible(local);
+            discovery.set_visible(local);
             cli_link.set_visible(!local);
             generation_link.set_visible(local);
             instructions_link.set_visible(!program);
