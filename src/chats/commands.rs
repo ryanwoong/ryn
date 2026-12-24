@@ -164,7 +164,12 @@ impl Picker {
             let name = fitted(&format!("/{}", item.name), "command-name", 26);
             name.set_width_chars(26);
             line.add(&name);
-            line.pack_start(&fitted(&item.description, "command-description", 1), true, true, 0);
+            line.pack_start(
+                &fitted(&item.description, "command-description", 1),
+                true,
+                true,
+                0,
+            );
             let source = fitted(&item.source, "command-source", 22);
             source.set_xalign(1.);
             line.add(&source);
