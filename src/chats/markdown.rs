@@ -8,7 +8,14 @@ use gtk::{
 };
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
-const CODE_SPAN: &str = r##"<span font_family="JetBrains Mono, monospace" size="90%" background="#8a8a9a" bgalpha="16%">"##;
+/// Pango can't pad a span, so narrow no-break spaces in the body font sit
+/// inside the shaded background to give inline code room on either side.
+const CODE_OPEN: &str = concat!(
+    r##"<span size="90%" background="#8a8a9a" bgalpha="16%">"##,
+    "\u{202F}",
+    r#"<span font_family="JetBrains Mono, monospace">"#,
+);
+const CODE_CLOSE: &str = "</span>\u{202F}</span>";
 
 /// Replaces the contents of `target` with widgets rendered from `source`.
 pub fn render(target: &gtk::Box, source: &str) {
@@ -129,9 +136,9 @@ impl Renderer {
             Event::Text(text) => self.inline(&text),
             Event::Code(code) | Event::InlineMath(code) => {
                 self.text.push_str(&code);
-                self.tag(CODE_SPAN);
+                self.tag(CODE_OPEN);
                 self.markup.push_str(&markup_escape_text(&code));
-                self.tag("</span>");
+                self.tag(CODE_CLOSE);
             }
             Event::DisplayMath(math) => {
                 self.flush("md-paragraph");
@@ -460,7 +467,10 @@ pub mod tests {
         labels(root.upcast_ref(), &mut found);
         let text: Vec<_> = found.iter().map(|l| l.text().to_string()).collect();
         let body = found.iter().find(|l| l.text().starts_with("Hey")).unwrap();
-        assert_eq!(body.text(), "Hey VibePOS and code with docs and bad");
+        assert_eq!(
+            body.text(),
+            "Hey VibePOS and \u{202F}code\u{202F} with docs and bad"
+        );
         let markup = body.label();
         assert!(markup.contains("<b>VibePOS</b>"));
         assert!(markup.contains("href=\"https://example.com\""));
