@@ -1,4 +1,5 @@
 mod editor;
+use crate::view::Describe;
 use crate::{
     App, Terminal, credentials, display_path,
     icons::{self, Icon, icon},
@@ -18,7 +19,7 @@ use std::rc::Rc;
 pub struct AgentPanel {
     pub page: Stack,
     pub add: Button,
-    editor: glib::WeakRef<gtk::Window>,
+    editor: glib::WeakRef<Box>,
     refresh: Button,
     rows: Box,
     error: Label,
@@ -31,11 +32,15 @@ fn action(text: &str) -> Button {
 
 fn show_error(label: &Label, error: &str) {
     label.set_text(error);
-    label.set_tooltip_text(Some(error));
+    label.describe(Some(error));
     label.show();
 }
 
 impl AgentPanel {
+    fn editor_height(window_height: i32) -> i32 {
+        (window_height - 120).clamp(420, 588)
+    }
+
     pub fn new() -> Self {
         let page = transitions::stack();
         page.set_homogeneous(false);
@@ -86,14 +91,14 @@ impl AgentPanel {
     pub fn cancel_edit(&self) {
         if let Some(editor) = self.editor.upgrade() {
             self.editor.set(None);
-            editor.close();
+            editor.hide();
         }
     }
 
     fn set_busy(&self, busy: bool) {
         self.page.set_sensitive(!busy);
         if let Some(editor) = self.editor.upgrade() {
-            crate::settings::Editor::set_busy(&editor, busy);
+            editor.set_sensitive(!busy);
         }
     }
 
@@ -125,6 +130,16 @@ pub(crate) fn choice(text: &str, shape: Option<Icon>, group: Option<&RadioButton
 impl App {
     pub fn connect_profiles(app: &Rc<Self>) {
         let panel = &app.ui.settings.profiles;
+        app.ui
+            .window
+            .connect_size_allocate(clone!(@weak app => move |_, area| {
+                let height = AgentPanel::editor_height(area.height());
+                if let Some(dialog) = app.ui.settings.profiles.editor.upgrade()
+                    && dialog.height_request() != height
+                {
+                    dialog.set_height_request(height);
+                }
+            }));
         panel
             .add
             .connect_clicked(clone!(@weak app => move |_| app.edit_agent(None)));
@@ -150,9 +165,6 @@ impl App {
             Ok(items) => items,
             Err(e) => return show_error(&panel.error, &e),
         };
-        if self.agents.borrow().first() != profiles.first() {
-            self.ui.set_profile(profiles.first());
-        }
         if profiles.is_empty() {
             let empty = styled(Box::new(Vertical, 8), "profiles-empty");
             for item in [
@@ -177,8 +189,8 @@ impl App {
         } else {
             None
         };
+        self.refresh_chat_names(&profiles);
         self.agents.replace(profiles);
-        self.refresh_defaults();
         for (index, agent) in self.agents.borrow().iter().enumerate() {
             let row = transitions::row(&self.profile_row(index, agent));
             panel.rows.add(&row);
@@ -206,7 +218,7 @@ impl App {
         row.add(&logo);
         let text = Box::new(Vertical, 4);
         let name = clipped(&agent.name, "profile-name");
-        name.set_tooltip_text(Some(&agent.name));
+        name.describe(Some(&agent.name));
         text.add(&name);
         let description = match (&agent.custom, agent.kind) {
             (_, Profile::Native) => agent.options.model.as_str(),
@@ -221,9 +233,9 @@ impl App {
         };
         let detail = clipped(&summary, "muted");
         detail.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        detail.set_tooltip_text(Some(&summary));
+        detail.describe(Some(&summary));
         if let Some(path) = &agent.directory {
-            detail.set_tooltip_text(Some(&display_path(path)));
+            detail.describe(Some(&display_path(path)));
         }
         text.add(&detail);
         row.pack_start(&text, true, true, 0);
@@ -289,7 +301,7 @@ impl App {
             status.add(&message);
             message.show();
             transitions::enter(&message);
-            status.set_tooltip_text(Some(tooltip));
+            status.describe(Some(tooltip));
             if !ready
                 || (matches!(result, Connection::Configured)
                     && agent.custom.as_ref().is_some_and(|c| !c.login.is_empty()))

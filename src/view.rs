@@ -1,7 +1,8 @@
 use crate::{
     icons::{Icon::*, *},
     landing::Landing,
-    profile::Agent,
+    modal::dialog_layer,
+    profile::Profile,
     settings::Settings,
     theme::Theme,
     transitions,
@@ -12,6 +13,33 @@ use gtk::{
     Orientation::{Horizontal, Vertical},
     prelude::*,
 };
+
+/// Describes a widget for screen readers. Ryn shows no hover tooltips, so
+/// details that used to pop up stay available to assistive technology.
+pub trait Describe {
+    fn describe(&self, text: Option<&str>);
+    #[cfg(test)]
+    fn description(&self) -> Option<String>;
+}
+impl<T: IsA<gtk::Widget>> Describe for T {
+    fn describe(&self, text: Option<&str>) {
+        if let Some(accessible) = self.accessible() {
+            accessible.set_description(text.unwrap_or_default());
+        }
+    }
+    #[cfg(test)]
+    fn description(&self) -> Option<String> {
+        let text = self.accessible()?.description()?.to_string();
+        (!text.is_empty()).then_some(text)
+    }
+}
+
+/// Names an icon-only control for screen readers and describes it.
+pub fn name(widget: &impl IsA<gtk::Widget>, text: &str) {
+    if let Some(accessible) = widget.accessible() {
+        accessible.set_name(text);
+    }
+}
 
 pub fn styled<T: IsA<gtk::Widget>>(widget: T, class: &str) -> T {
     widget.style_context().add_class(class);
@@ -66,13 +94,57 @@ pub fn button(class: &str, child: &impl IsA<gtk::Widget>) -> Button {
 
 pub fn tool(shape: Icon, hint: &str) -> Button {
     let button = button("tool", &icon(shape, 16));
-    button.set_tooltip_text(Some(hint));
+    name(&button, hint);
     button
 }
 
+pub fn sidebar_row(class: &str, primary: &Button, secondary: Option<&Button>) -> Box {
+    let row = styled(Box::new(Horizontal, 0), class);
+    row.pack_start(primary, true, true, 0);
+    if let Some(button) = secondary {
+        row.add(button);
+    }
+    for action in std::iter::once(primary).chain(secondary) {
+        action.connect_state_flags_changed(glib::clone!(@weak row => move |_, _| {
+            let hovered = row.children().iter().any(|child| {
+                child.state_flags().contains(gtk::StateFlags::PRELIGHT)
+            });
+            if hovered {
+                row.style_context().add_class("hovered");
+            } else {
+                row.style_context().remove_class("hovered");
+            }
+        }));
+    }
+    row
+}
+
+pub fn session_row(
+    kind: Profile,
+    title: &str,
+    status: &impl IsA<gtk::Widget>,
+) -> (Box, Button, Label) {
+    let content = Box::new(Horizontal, 7);
+    content.add(&agent(kind, 15));
+    let name = clipped("", "session-name");
+    content.pack_start(&name, true, true, 0);
+    content.add(status);
+    let open = button("open", &content);
+    name.connect_label_notify(glib::clone!(@weak open => move |name| {
+        let title = name.text();
+        if let Some(accessible) = open.accessible() {
+            accessible.set_name(&title);
+        }
+        open.describe(Some(&format!("{title}\nRight-click for session options")));
+    }));
+    name.set_text(title);
+    let row = sidebar_row("session", &open, None);
+    (row, open, name)
+}
+
 pub fn nav(shape: Icon, text: &str, shortcut: &str) -> Button {
-    let row = Box::new(Horizontal, 10);
-    row.add(&icon(shape, 18));
+    let row = Box::new(Horizontal, 8);
+    row.add(&icon(shape, 16));
     row.pack_start(&label(text, "nav-label"), true, true, 0);
     row.add(&label(shortcut, "shortcut"));
     button("nav", &row)
@@ -87,28 +159,17 @@ pub struct View {
     pub toggle: Button,
     pub folder_name: Label,
     pub page_title: Label,
-    pub new_chat: Button,
     pub shell: Button,
-    pub sessions: Box,
-    pub sessions_title: Label,
     pub project_crumb: Box,
     pub landing: Landing,
-    pub go_home: Button,
-    pub history: Button,
+    pub archive_button: Button,
     pub orchestrator: Button,
     pub main_setup: Box,
     pub setup_profile: Button,
     pub archive: Box,
     pub pages: gtk::Stack,
-    pub composer: Box,
-    composer_hint: Label,
-    pub choose: Button,
-    pub path: Label,
     pub settings: Settings,
     pub preferences: Button,
-    pub profile: Button,
-    pub start: Button,
-    pub start_with: Button,
 }
 
 impl View {
@@ -129,46 +190,7 @@ impl View {
         let glyph = icon(shape, 19);
         self.theme_switch.add(&glyph);
         glyph.show();
-        self.theme_switch.set_tooltip_text(Some(hint));
-    }
-
-    pub fn set_profile(&self, profile: Option<&Agent>) {
-        self.start_with.set_no_show_all(true);
-        self.start_with.set_visible(profile.is_some());
-        self.profile.set_no_show_all(true);
-        self.profile.set_visible(profile.is_some());
-        if let Some(child) = self.profile.child() {
-            self.profile.remove(&child);
-        }
-        if let Some(child) = self.start.child() {
-            self.start.remove(&child);
-        }
-        let action = Box::new(Horizontal, 8);
-        action.set_halign(Align::Center);
-        if let Some(profile) = profile {
-            self.composer_hint
-                .set_text("Start a session with your selected agent.");
-            self.profile
-                .set_tooltip_text(Some(&format!("Change default profile ({})", profile.name)));
-            let row = Box::new(Horizontal, 9);
-            row.add(&agent(profile.kind, 22));
-            let name = label(&profile.name, "profile-name");
-            name.set_max_width_chars(23);
-            name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            row.add(&name);
-            row.add(&icon(Icon::Settings, 16));
-            self.profile.add(&row);
-            row.show_all();
-            action.add(&label("Start chat", "start-label"));
-            action.add(&icon(Arrow, 17));
-        } else {
-            self.composer_hint
-                .set_text("Create an agent profile to start your first chat.");
-            action.add(&icon(Plus, 17));
-            action.add(&label("New profile", "start-label"));
-        }
-        self.start.add(&action);
-        action.show_all();
+        name(&self.theme_switch, hint);
     }
 
     pub fn new(data: &std::path::Path) -> Self {
@@ -189,7 +211,7 @@ impl View {
         window.set_size_request(820, 600);
         let bar = styled(Box::new(Horizontal, 0), "bar");
         let brand = styled(Box::new(Horizontal, 8), "brand");
-        brand.add(&icon(Mark, 26));
+        brand.add(&icon(Mark, 22));
         brand.add(&label("ryn", "wordmark"));
         let brand = transitions::slide(&brand);
         bar.add(&brand);
@@ -199,7 +221,7 @@ impl View {
         let folder_name = label("", "muted");
         folder_name.set_ellipsize(gtk::pango::EllipsizeMode::End);
         folder_name.set_max_width_chars(24);
-        let page_title = label("New chat", "crumb-title");
+        let page_title = label("Home", "crumb-title");
         page_title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         page_title.set_max_width_chars(32);
         let project_crumb = Box::new(Horizontal, 10);
@@ -221,34 +243,23 @@ impl View {
         bar.add(&minimize);
         bar.add(&maximize);
         bar.add(&close);
-        let header = gtk::Overlay::new();
-        header.add(&bar);
+        let header = dialog_layer(&bar);
         window.set_titlebar(Some(&header));
 
         let body = Box::new(Horizontal, 0);
         let sidebar = styled(Box::new(Vertical, 0), "sidebar");
         sidebar.set_hexpand(false);
-        let new_chat = styled(nav(Plus, "New chat", "Ctrl ⇧ N"), "new");
         let shell = nav(Shell, "Open terminal", "Ctrl ⇧ T");
         let landing = Landing::new();
-        let go_home = nav(Home, "Home", "Ctrl ⇧ H");
-        sidebar.add(&go_home);
         let orchestrator = nav(Mark, "Orchestrator", "");
         sidebar.add(&orchestrator);
-        let history = nav(History, "Chat history", "Ctrl ⇧ Y");
-        sidebar.add(&history);
-        sidebar.add(&new_chat);
-        let navigation = Box::new(Vertical, 0);
-        navigation.add(&landing.sidebar);
-        let sessions_title = label("Sessions", "caption");
-        navigation.add(&sessions_title);
-        let sessions = Box::new(Vertical, 4);
-        navigation.add(&sessions);
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-        scroll.add(&navigation);
+        scroll.add(&landing.sidebar);
         sidebar.pack_start(&scroll, true, true, 0);
         sidebar.add(&shell);
+        let archive_button = nav(Archive, "Archive", "Ctrl ⇧ Y");
+        sidebar.add(&archive_button);
         let preferences = nav(Icon::Settings, "Settings", "Ctrl ,");
         sidebar.add(&preferences);
         let sidebar = transitions::slide(&sidebar);
@@ -279,36 +290,8 @@ impl View {
         pages.add(&main_setup);
         let archive = styled(Box::new(Vertical, 16), "archive");
         pages.add(&archive);
-        let composer = styled(Box::new(Vertical, 0), "composer");
-        composer.set_halign(Align::Center);
-        composer.set_valign(Align::Center);
-        composer.add(&label("New chat", "heading"));
-        let composer_hint = label("", "subtitle");
-        composer.add(&composer_hint);
-        composer.add(&label("Project folder", "field"));
-        let directory = Box::new(Horizontal, 12);
-        directory.add(&icon(Folder, 19));
-        let path = clipped("", "path");
-        directory.add(&path);
-        directory.add(&label("Switch project", "change"));
-        let choose = button("choose", &directory);
-        composer.add(&choose);
-        let launch = styled(Box::new(Horizontal, 12), "launch");
-        let profile = styled(Button::new(), "current-profile");
-        profile.set_tooltip_text(Some("Change default agent profile"));
-        launch.add(&profile);
-        let start_with = button("current-profile", &icon(Chevron, 16));
-        start_with.set_tooltip_text(Some(
-            "Start with another profile or change project defaults",
-        ));
-        launch.add(&start_with);
-        let start = styled(Button::new(), "start");
-        launch.pack_end(&start, false, false, 0);
-        composer.add(&launch);
-        pages.add(&composer);
         body.pack_start(&pages, true, true, 0);
-        let workspace = gtk::Overlay::new();
-        workspace.add(&body);
+        let workspace = dialog_layer(&body);
         window.add(&workspace);
         let settings = Settings::new(&header, &workspace, data);
         Self {
@@ -320,28 +303,17 @@ impl View {
             toggle,
             folder_name,
             page_title,
-            new_chat,
             shell,
-            sessions,
             landing,
-            go_home,
-            history,
+            archive_button,
             orchestrator,
             main_setup,
             setup_profile,
             archive,
-            sessions_title,
             project_crumb,
             pages,
-            composer,
-            composer_hint,
-            choose,
-            path,
             preferences,
             settings,
-            profile,
-            start,
-            start_with,
         }
     }
 }

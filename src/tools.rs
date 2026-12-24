@@ -46,6 +46,18 @@ pub fn policy(w: &Workspace, a: &Agent, main: bool, name: &str) -> Policy {
         base
     }
 }
+/// Arguments sent as whole numbers rather than strings.
+const NUMBERS: [&str; 2] = ["offset", "limit"];
+/// Read limits follow Claude Code's Read tool: 2,000 lines per call by
+/// default, long lines cut at 2,000 characters, and paging by line offset.
+const READ_LINES: usize = 2000;
+const LINE_CHARS: usize = 2000;
+/// About 25,000 tokens, the most Claude Code's Read returns in one call.
+const READ_CHARS: usize = 100_000;
+const LIST_ENTRIES: usize = 200;
+/// Bounds the line count scan so huge or newline-free files stay cheap.
+const SCAN_BYTES: u64 = 64 * 1024 * 1024;
+
 pub fn catalog(w: &Workspace, a: &Agent, main: bool, memory: bool) -> Vec<Value> {
     let skills_allowed = policy(w, a, main, "delegate_skill") != Policy::Deny;
     let mut out = vec![];
@@ -61,7 +73,14 @@ pub fn catalog(w: &Workspace, a: &Agent, main: bool, memory: bool) -> Vec<Value>
         }
         let props = keys
             .iter()
-            .map(|k| (k.to_string(), json!({"type":"string"})))
+            .map(|k| {
+                let kind = if NUMBERS.contains(k) {
+                    "integer"
+                } else {
+                    "string"
+                };
+                (k.to_string(), json!({"type":kind}))
+            })
             .collect::<serde_json::Map<_, _>>();
         out.push(json!({"name":format!("ryn_{name}"),"description":description,"inputSchema":{"type":"object","properties":props,"required":required,"additionalProperties":false}}));
     };
@@ -102,8 +121,8 @@ pub fn catalog(w: &Workspace, a: &Agent, main: bool, memory: bool) -> Vec<Value>
     } else {
         add(
             "files",
-            "Read a UTF-8 file or list a directory under this project. Use . to list the root.",
-            &["path"],
+            "Read a UTF-8 file or list a directory under this project. Use . to list the root. Files come back with line numbers, up to 2000 lines per call. For longer files, pass offset (the 1-based line to start at) and limit (how many lines) to read other parts.",
+            &["path", "offset", "limit"],
             &["path"],
         );
         add(
@@ -222,7 +241,13 @@ fn skill_report(items: Vec<Skill>, query: &str) -> Value {
     json!({"skills":rows,"narrow_query":truncated})
 }
 
-fn file_tool(root: &Path, path: &str, content: Option<&str>) -> std::io::Result<Value> {
+/// Reads `lines` (a 1-based start line and a count) or writes `content`.
+fn file_tool(
+    root: &Path,
+    path: &str,
+    content: Option<&str>,
+    lines: (usize, usize),
+) -> std::io::Result<Value> {
     use rustix::fs::{Dir, Mode, OFlags, ResolveFlags, openat2};
     use std::{
         fs::File,
@@ -250,8 +275,20 @@ fn file_tool(root: &Path, path: &str, content: Option<&str>) -> std::io::Result<
     let meta = f.metadata()?;
     if meta.is_dir() {
         let mut names = vec![];
-        for entry in Dir::read_from(&f)?.take(200) {
-            names.push(entry?.file_name().to_string_lossy().into_owned())
+        let mut more = 0;
+        for entry in Dir::read_from(&f)? {
+            let name = entry?.file_name().to_string_lossy().into_owned();
+            if name == "." || name == ".." {
+                continue;
+            }
+            if names.len() < LIST_ENTRIES {
+                names.push(name)
+            } else {
+                more += 1
+            }
+        }
+        if more > 0 {
+            names.push(format!("[{more} more entries not shown]"));
         }
         return Ok(json!(names));
     }
@@ -265,16 +302,60 @@ fn file_tool(root: &Path, path: &str, content: Option<&str>) -> std::io::Result<
         f.write_all(content.as_bytes())?;
         Ok(json!("Saved"))
     } else {
-        let mut data = Vec::new();
-        f.take(12000).read_to_end(&mut data)?;
-        Ok(json!(String::from_utf8_lossy(&data)))
+        let mut text = read_lines(std::io::BufReader::new(f.take(SCAN_BYTES)), lines)?;
+        if meta.len() > SCAN_BYTES {
+            text.push_str("\n[Only the first 64 MiB of this file can be read.]");
+        }
+        Ok(json!(text))
     }
+}
+
+/// Formats a slice of a file like `cat -n`, ending with a note that says
+/// how to read on when the file continues past what was returned.
+fn read_lines(
+    reader: impl std::io::BufRead,
+    (offset, limit): (usize, usize),
+) -> std::io::Result<String> {
+    let start = offset.max(1);
+    let limit = if limit == 0 { READ_LINES } else { limit };
+    let mut out = String::new();
+    let (mut total, mut last) = (0, 0);
+    for line in reader.split(b'\n') {
+        let line = line?;
+        total += 1;
+        if total < start || total >= start + limit || out.len() >= READ_CHARS {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&line);
+        let text = text.strip_suffix('\r').unwrap_or(&text);
+        let mut shown: String = text.chars().take(LINE_CHARS).collect();
+        if shown.len() < text.len() {
+            shown.push_str(" [line truncated]");
+        }
+        out.push_str(&format!("{total:>6}\t{shown}\n"));
+        last = total;
+    }
+    if total == 0 {
+        return Ok("[File is empty]".into());
+    }
+    if last == 0 {
+        return Ok(format!(
+            "[The file has {total} lines, so offset {start} is past the end.]"
+        ));
+    }
+    if last < total {
+        out.push_str(&format!(
+            "[Showing lines {start}-{last} of {total}. Call again with offset={} to read more.]",
+            last + 1
+        ));
+    }
+    Ok(out)
 }
 impl App {
     pub fn authorize(&self, c: &Chat, text: &str) -> bool {
         crate::dialogs::approval(
             &self.ui.window,
-            &format!("{}  ·  {}", c.agent.name, c.scope()),
+            &format!("{}  ·  {}", c.selected_agent().name, c.scope()),
             text,
         )
     }
@@ -300,7 +381,7 @@ impl App {
         action: &str,
         args: &Value,
     ) -> Result<()> {
-        let decision = skill_policy(w, &c.agent, agent, action);
+        let decision = skill_policy(w, &c.selected_agent(), agent, action);
         if decision == Policy::Deny {
             return Err("Skill permission denied.".into());
         }
@@ -322,10 +403,15 @@ impl App {
         args: &Value,
     ) -> Result<Value> {
         let w = Workspace::load(&self.config)?;
+        let owner = c.selected_agent();
         if !self.agents.borrow().iter().any(|a| {
             let mut current = a.clone();
-            current.options.model = c.agent.options.model.clone();
-            current == c.agent
+            current.options.model = owner.options.model.clone();
+            current
+                .options
+                .reasoning
+                .clone_from(&owner.options.reasoning);
+            current == owner
         }) {
             return Err("Profile changed during this turn.".into());
         }
@@ -334,21 +420,31 @@ impl App {
             return Err("Unregistered project.".into());
         }
         let name = full.strip_prefix("ryn_").ok_or("Unknown tool")?;
-        let memory = w.memory_for(&c.agent, c.folder.as_deref());
-        let tool = catalog(&w, &c.agent, main, memory)
+        let memory = w.memory_for(&owner, c.folder.as_deref());
+        let tool = catalog(&w, &owner, main, memory)
             .into_iter()
             .find(|v| v["name"] == full)
             .ok_or("Unavailable tool.")?;
         let schema = &tool["inputSchema"];
         if !args.as_object().is_some_and(|map| {
             map.iter().all(|(k, v)| {
-                v.as_str().is_some_and(|s| !s.contains('\0'))
+                let number = schema["properties"][k]["type"] == "integer";
+                (v.as_str().is_some_and(|s| {
+                    !s.contains('\0') && (!number || s.trim().parse::<usize>().is_ok())
+                }) || number && v.as_u64().is_some())
                     && schema["properties"].get(k).is_some()
             })
         }) {
             return Err("Invalid arguments.".into());
         }
         let get = |k: &str| args[k].as_str().unwrap_or_default();
+        let number = |k: &str| {
+            args[k]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .or_else(|| get(k).trim().parse().ok())
+                .unwrap_or(0)
+        };
         for field in schema["required"].as_array().unwrap() {
             let key = field.as_str().unwrap();
             if !args[key].is_string()
@@ -359,7 +455,7 @@ impl App {
                 return Err(format!("Missing {key}"));
             }
         }
-        let check = |action: &str| match policy(&w, &c.agent, main, action) {
+        let check = |action: &str| match policy(&w, &owner, main, action) {
             Policy::Allow => Ok(()),
             Policy::Ask if self.authorize(c, &format!("{action}\n{args:#}")) => Ok(()),
             _ => Err("Permission denied.".to_owned()),
@@ -464,7 +560,7 @@ impl App {
                     self.dismiss_chat(&chat);
                     return Err(e);
                 }
-                Ok(json!({"chat":chat.id,"profile":chat.agent.name,"state":"Working"}))
+                Ok(json!({"chat":chat.id,"profile":chat.selected_agent().name,"state":"Working"}))
             }
             "chats" => Ok(json!(self.visible_tasks(&db, &w)?)),
             "unrelated" => {
@@ -493,12 +589,13 @@ impl App {
                 }
                 let chat = self.restore(id)?;
                 if name == "send" {
-                    let (message, request) = delegation(args, chat.agent.kind)?;
+                    let target = chat.selected_agent();
+                    let (message, request) = delegation(args, target.kind)?;
                     if request.is_some() {
                         self.authorize_skills(
                             c,
                             &w,
-                            &chat.agent,
+                            &target,
                             chat.folder.as_deref().ok_or("Project required.")?,
                             name,
                             args,
@@ -534,6 +631,7 @@ impl App {
                 c.folder.as_ref().ok_or("Project required.")?,
                 get("path"),
                 (name == "write").then(|| get("content")),
+                (number("offset"), number("limit")),
             )
             .map_err(|e| e.to_string()),
             _ => Err("Unknown tool.".into()),
@@ -630,11 +728,43 @@ mod tests {
         let p = d.path().join("project");
         std::fs::create_dir(&p).unwrap();
         std::os::unix::fs::symlink(d.path(), p.join("escape")).unwrap();
-        assert!(file_tool(&p, "escape/x", Some("bad")).is_err());
-        assert!(file_tool(&p, "../x", Some("bad")).is_err());
+        assert!(file_tool(&p, "escape/x", Some("bad"), (0, 0)).is_err());
+        assert!(file_tool(&p, "../x", Some("bad"), (0, 0)).is_err());
         assert!(!d.path().join("x").exists());
-        file_tool(&p, "ok", Some("good")).unwrap();
-        assert_eq!(file_tool(&p, "ok", None).unwrap(), "good");
+        file_tool(&p, "ok", Some("good"), (0, 0)).unwrap();
+        assert_eq!(file_tool(&p, "ok", None, (0, 0)).unwrap(), "     1\tgood\n");
+    }
+    #[test]
+    fn reads_page_through_long_files_like_claude_code() {
+        let text = (1..=2500)
+            .map(|n| format!("line {n}\n"))
+            .collect::<String>();
+        let read = |offset, limit| read_lines(text.as_bytes(), (offset, limit)).unwrap();
+        let first = read(0, 0);
+        assert!(first.starts_with("     1\tline 1\n"));
+        assert!(first.contains("  2000\tline 2000\n") && !first.contains("line 2001"));
+        assert!(first.ends_with(
+            "[Showing lines 1-2000 of 2500. Call again with offset=2001 to read more.]"
+        ));
+        let rest = read(2001, 0);
+        assert!(rest.starts_with("  2001\tline 2001\n"));
+        assert!(rest.ends_with("  2500\tline 2500\n"));
+        assert_eq!(
+            read(10, 2),
+            "    10\tline 10\n    11\tline 11\n[Showing lines 10-11 of 2500. Call again with offset=12 to read more.]"
+        );
+        assert!(read(3000, 0).contains("past the end"));
+        assert_eq!(read_lines(&b""[..], (0, 0)).unwrap(), "[File is empty]");
+        let long = "x".repeat(LINE_CHARS + 5);
+        assert!(
+            read_lines(long.as_bytes(), (0, 0))
+                .unwrap()
+                .contains(" [line truncated]")
+        );
+        let wide = format!("{}\n", "y".repeat(LINE_CHARS)).repeat(200);
+        let capped = read_lines(wide.as_bytes(), (0, 0)).unwrap();
+        assert!(capped.len() < READ_CHARS + 2 * LINE_CHARS + 200);
+        assert!(capped.contains("Call again with offset="));
     }
     #[test]
     fn roles_cannot_override_profile_denials() {

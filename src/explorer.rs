@@ -1,5 +1,6 @@
 mod data;
 
+use crate::view::Describe;
 use crate::{
     display_path,
     icons::{Icon, icon},
@@ -80,7 +81,7 @@ impl Explorer {
         let location = clipped(&display_path(&path), "detail");
         location.set_selectable(true);
         location.set_can_focus(false);
-        location.set_tooltip_text(path.to_str());
+        location.describe(path.to_str());
         header.pack_start(&location, true, true, 0);
         header.add(&label("Read only", "db-badge"));
         let refresh = tool(Icon::Refresh, "Refresh database");

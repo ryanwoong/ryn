@@ -1,6 +1,6 @@
 # ryn
 
-A Rust workspace for Codex, Claude Code, OpenAI-compatible model servers and custom CLI sessions on Linux. Each project can have its own profiles, model and working directory. Switching sessions keeps the other processes running. Quitting ends running sessions. Saved messages remain available in **Chat history**.
+A Rust workspace for Codex, Claude Code, OpenAI-compatible model servers and custom CLI sessions on Linux. Each project can have its own profiles, model and working directory. Switching sessions keeps the other processes running. Quitting ends running sessions. Saved chats stay under their project in the sidebar across restarts until you archive them.
 
 ## Run on Fedora KDE
 
@@ -11,11 +11,13 @@ cargo run --locked
 cargo run --locked -- ~/repos/my-project
 ```
 
-On startup, **Home** lists only projects you have added. Select **Add project** to register an existing folder. A folder passed on the command line opens directly if registered, otherwise ryn asks before adding it. Starting ryn inside a repository never registers that folder automatically.
+On startup, **Home** lists only projects you have added. Press **Ctrl + Shift + H** to return to Home. Select **Add project** to register an existing folder. Passing a folder on the command line focuses its **+** button on Home. If the folder isn’t registered, ryn asks before adding it. Starting ryn inside a repository never registers that folder automatically.
 
-Select a project in Home or the sidebar to open **New chat**. Use the × on a Home row to remove its saved path. Files, active sessions and agent history stay intact.
+Click a project folder in Home or the sidebar to collapse or expand its sidebar list of chats and terminals. Your current session stays open. Click a session to switch to it, or click **+** beside a project to choose **Open terminal** or start a chat with an allowed agent profile. If the project overrides its default profile’s model, choose **Project default** to use that model. The sidebar **+** appears on hover. Use the × on a Home row to remove its saved path. Files, active sessions and agent history stay intact.
 
-Ryn uses its own themed windows for confirmations, approvals, alerts, editors and file selection. In a picker, use **Ctrl + L** to enter a path, **Ctrl + F** to filter the current folder, **Ctrl + H** to show hidden items and **Alt + ↑** to go up a directory. Double-click a folder to open it. Select a folder once to choose it, or leave the selection empty to use the current folder. Press **Esc** to cancel.
+Confirmations, approvals, alerts, editors and file pickers open inside the main window. Click the blurred area to dismiss the topmost dialog. If an editor or Settings has unsaved changes, choose **Keep editing** or **Discard changes**. Clicking outside that confirmation keeps your draft.
+
+In a picker, use **Ctrl + L** to enter a path, **Ctrl + F** to filter the current folder, **Ctrl + H** to show hidden items and **Alt + ↑** to go up a directory. Double-click a folder to open it. Select a folder once to choose it, or leave the selection empty to use the current folder. Press **Esc** to cancel.
 
 ryn starts in light mode. In **Settings → General**, choose **Light**, **Dark** or **System**. System follows the desktop color scheme through the Settings portal and falls back to the GTK theme detected at startup. The title bar button switches to an explicit light or dark preference. Open chat terminals update immediately.
 
@@ -29,20 +31,40 @@ A **provider** stores a model service’s connection details. An **agent profile
 
 ### Set up a local model
 
-1. Start Strata or another OpenAI-compatible server yourself. In **Settings → Agents**, choose **Providers → Add provider**, enter a name and base URL such as `http://127.0.0.1:8080/v1`, and save. Use the actual address reported by your server. Remote endpoints require HTTPS. Optional bearer keys use Secret Service.
-2. Open the saved provider and click **Test connection and list models** to fetch `GET /models` from the saved base URL. Copy the model ID. Manual entry also works for servers without discovery.
-3. In **Agents → Agent profiles → Add profile**, choose **Ryn Native**, select the saved provider and enter the model ID. You can also choose **Add provider** inside the profile editor. Saving the connection selects it and keeps your draft open. **Test instructions and tools** sends one synthetic Chat Completions request. It checks whether the model follows the system instruction and produces the requested tool arguments. No tool is executed.
+1. Start Strata or another OpenAI-compatible server yourself. In **Settings → Agents**, choose **Providers → Add provider**, enter a name and base URL such as `http://127.0.0.1:8080/v1`, and save. HTTP works on localhost, loopback addresses and private IPv4 addresses (`10.x.x.x`, `172.16.x.x` through `172.31.x.x`, and `192.168.x.x`). Use HTTP only on trusted networks because it sends prompts and keys unencrypted. Other hosts require HTTPS. Optional bearer keys use Secret Service.
+2. To check the connection, open the saved provider and click **Test connection and list models**. Ryn lists model IDs and any context, input and output token limits the server reports.
+3. In **Agents → Agent profiles → Add profile**, choose **Ryn Native**, select the saved provider and choose a model from the **Model** dropdown. Ryn selects the model automatically if the provider offers only one. You can also choose **Add provider** inside the profile editor. Saving the connection selects it and keeps your draft open. Under **Generation and external tools**, **Test instructions and tools** sends one synthetic Chat Completions request. It checks whether the model follows the system instruction and produces the requested tool arguments. No tool is executed.
 4. Enter the profile instructions, choose streaming and any generation overrides your endpoint supports, then save. Use a model with function calling for orchestration. Temperature, reasoning effort and output limits are optional. Blank fields and zero output limit use provider defaults.
 
-Ryn Native uses `POST /chat/completions`, with JSON or server-sent event responses. A project assistant can read files, list directories and request writes to regular files under its project root. The built-in file tools reject symlinks, hard links and paths outside that root. Reads return up to 12,000 bytes. Writes replace the entire file. Use a coding CLI or a trusted tool server for running tests and shell commands.
+Ryn Native uses `POST /chat/completions`, with JSON or server-sent event responses. A project assistant can read files, list directories and request writes to regular files under its project root. The built-in file tools reject symlinks, hard links and paths outside that root. Reads return up to 2,000 numbered lines at a time, and the assistant pages through longer files by line. Writes replace the entire file. Use a coding CLI or a trusted tool server for running tests and shell commands.
 
 ### Coordinate projects
 
 In **Workspace → Projects**, pick a registered folder and set its default profile, optional model and instructions. You can limit allowed profiles, disable project memory or exclude the folder from the orchestrator. Explicit profile choices use that profile’s own model unless a model is explicitly requested. Otherwise the project default takes priority over the first global profile. Saved references follow profile renames. If a selected profile is removed, choose a replacement.
 
-Open **Orchestrator** directly below **Home** for the main chat. It is always available, even before adding a project. Create a profile there if needed. The chat uses your global default unless you select a profile and optional model in **Settings → Workspace → Orchestrator**. You can also work directly in project chats without using the orchestrator. For example, ask “Use Claude CCR in Website to review the navbar. Use the default profile in Backend to check the login flow.” Review each requested action. Open any worker from **Tasks** or the sidebar, interrupt a running turn with **Stop**, or send your own message when the chat is idle. **Enter** sends and **Shift + Enter** adds a line. Reopen a managed project conversation from **Chat history → Open chat**.
+Open **Orchestrator** at the top of the sidebar for the main chat. It is always available, even before adding a project. Create a profile there if needed. The chat uses your global default unless you select a profile and optional model in **Settings → Workspace → Orchestrator**. You can also work directly in project chats without using the orchestrator. For example, ask “Use Claude CCR in Website to review the navbar. Use the default profile in Backend to check the login flow.” Review each requested action. Open any worker from **Tasks** or the sidebar, interrupt a running turn with **Stop**, or send your own message when the chat is idle. **Enter** sends and **Shift + Enter** adds a line. Select a saved conversation under its project to continue it.
 
-The main conversation persists across restarts. **Change profile** lists available chat profiles and marks the current one with a check. Switching keeps your draft and clears the orchestrator model override so the selected profile uses its own model. **Manage profiles…** opens profile settings. On a switch, the next request sends bounded recent history, relevant enabled memories and task context to the selected provider. Provider-specific internal state stays with the original harness. The transcript loads 40 messages at a time. Clearing it removes its summaries, while saved memories, worker chats and CLI history remain. Automatic reports are opt-in and use additional model turns. Monitoring uses completion events. **Usage & diagnostics** shows per-profile and model counts from responses that include usage.
+The main conversation persists across restarts. Use the controls below the text area in any managed chat to choose a profile, model and reasoning effort. The check marks your current selection. Changing profiles keeps your draft and uses the new profile’s model and effort. Choosing a different model resets effort to its default. Project chat selections stay with that conversation. **Manage profiles…** opens profile settings.
+
+Claude Code and Codex project chats also have an approval mode picker beside effort. It sets how much the agent may do before it asks you. Each mode has its own icon, and the change applies from your next message without starting a new session.
+
+- **Claude Code:** **Ask first**, **Accept edits**, **Plan**, **Auto**, **Don’t ask** or **Bypass permissions**. Ryn passes the mode with `--permission-mode`. In **Plan**, Claude shows its plan in the approval dialog. Approving it starts the work, and the chat returns to the profile’s mode, or **Ask first** if the profile has none. **Auto** is unavailable for models that don’t support it.
+- **Codex:** **Read only**, **Auto** or **Full access**. These set the Codex sandbox and approval policy, like Codex’s own `/approvals`.
+- **CLI default** uses the CLI’s own settings. For Claude, the menu shows which mode that is when the CLI reports it.
+
+**Bypass permissions** and **Full access** run tools without asking. They appear in red and ask for confirmation before you switch to them. Delegated chats can’t use them and fall back to the CLI default. The orchestrator stays read-only and has no picker. Ryn’s own tool permissions apply in every mode. Anything a mode doesn’t approve on its own still comes to Ryn’s approval dialog.
+
+Ryn Native requests `GET /models` from the saved base URL when you select a provider in the profile editor or open a chat. Discovery sends no prompts or project files. Open the model picker to see reported token limits. Use **Refresh models** in the picker to check again. OpenAI-compatible servers can return just model IDs. Ryn leaves missing limits unknown and keeps your generation settings and workspace context budgets unchanged.
+
+Replies show the model’s thinking above the answer when the model shares it. It opens while the model thinks and folds to **Thought for 12s** when the answer starts; click it to read the reasoning and the tool steps taken. Thinking is saved with each reply. Ryn Native reads `reasoning_content` or `reasoning` from the server, or `<think>` tags in the reply. Claude Code shares its thinking blocks and Codex shares reasoning summaries; raw reasoning appears only from models that send it.
+
+Point at a saved message to show its icons. The copy icon copies the message as written, and code blocks have their own copy icon. On a message you sent, the pencil opens it for editing in place. **Enter** sends, **Shift + Enter** adds a line and **Esc** cancels. Sending an edit starts the conversation again from that message. The earlier version stays: use **‹ 2 / 3 ›** under the message to switch between versions, each with the replies that followed it. A later message edited inside one version keeps its own versions there. An edit starts a new agent session with the recent messages before it, within the same limit as a profile switch. Switching back continues that version’s Claude or Codex session if the chat still uses the same profile and model. Files an agent changed in a version stay changed when you switch away. Editing and switching wait until the current turn ends.
+
+During a turn, Ryn Native keeps the request within the model’s reported context window, using the token counts the server returns. If the server reports no window, Ryn assumes 32,768 tokens. Each tool result is capped at a quarter of the window, and long results keep their start and end. When the request nears the window, older tool results are cleared and the latest three are kept. If the turn reaches its tool round limit or still doesn’t fit, Ryn asks the model to answer from what it has gathered, without more tools.
+
+Codex and Claude report their models and supported effort levels through the installed CLI. Ryn looks up defaults when you open a managed chat with a standard CLI profile. Opening the selector can run a custom CLI. If a server omits effort information, the menu offers common values and manual entry. Use only values the server supports. Choose **Provider default** to omit the effort override.
+
+On a switch, the next request sends bounded recent history, relevant enabled memories and task context to the selected provider. Provider-specific internal state stays with the original harness. The transcript loads 40 messages at a time. Clearing it removes its summaries, while saved memories, worker chats and CLI history remain. Automatic reports are opt-in and use additional model turns. Monitoring uses completion events. **Usage & diagnostics** shows per-profile and model counts from responses that include usage.
 
 ### Skills and commands
 
@@ -50,8 +72,9 @@ In a managed chat or the orchestrator, type `/` at the start of a message to sea
 
 - `/ryn:skills`, `/ryn:memory`, `/ryn:context` and `/ryn:model` open settings locally. Interactive terminals retain the CLI’s own shortcuts.
 - For Codex, Ryn queries the profile’s app-server for enabled skills in the working directory and sends a skill reference with its exact path. A leading `$name` also works. For Claude Code, Ryn asks the profile’s streaming CLI for available commands and passes the slash command as a separate text block after any saved context. Discovery can launch the configured CLI in the selected project. Only use trusted profiles and projects.
-- **Settings → Workspace → Skills** lists portable files by default. Pick a profile and location to see what that chat can use. **Inspect** shows portable instructions or the CLI’s command description. Unchecking a row hides that source from Ryn’s explicit commands. This does not change CLI settings, automatic skill use or terminal behaviour. **Add directory** takes a parent folder containing skill folders. Removing a directory leaves files intact.
-- Ryn looks for portable `<name>/SKILL.md` files under its config directory’s `skills/`, project `.ryn/skills/`, shared `.agents/skills/`, Claude and Codex skill directories, and your additional directories. It also reads legacy Claude command Markdown. For a CLI’s own sources Ryn uses that CLI’s discovery instead. Portable scanning skips links, files over 64 KiB and malformed YAML. It checks up to four directory levels and keeps up to 1,000 entries.
+- Each chat lists only its own agent’s skills. Claude Code and Codex chats show what that CLI reports, so a Codex skill never appears in a Claude chat and vice versa. Ryn Native chats show Ryn’s portable skills.
+- **Settings → Workspace → Skills** lists Ryn’s portable skills by default. Pick a profile and location to see what that chat can use. **Inspect** shows portable instructions or the CLI’s command description. Unchecking a row hides that source from Ryn’s explicit commands. This does not change CLI settings, automatic skill use or terminal behaviour. **Add directory** takes a parent folder containing skill folders for Ryn Native. Removing a directory leaves files intact.
+- For Ryn Native, Ryn looks for portable `<name>/SKILL.md` files under its config directory’s `skills/`, project `.ryn/skills/` and your additional directories. Portable scanning skips links, files over 64 KiB and malformed YAML. It checks up to four directory levels and keeps up to 1,000 entries.
 - A portable invocation sends the Markdown body as user content to the active model. Ryn substitutes `$ARGUMENTS` or appends your text. Supporting files stay on disk. Ryn does not run shell substitutions, load hooks or grant permissions from a skill. Skills with unsupported frontmatter or recognized provider-specific expansion are marked unavailable. Review files before sending them to a remote provider.
 
 To delegate a skill, ask the orchestrator to use it by name in a project and optionally specify the profile. For example, “Use Claude in Website to run /review on the navbar.” The orchestrator can call `ryn_list_skills` with a project, optional profile, model and name query. The results contain names, descriptions, sources and IDs. It can pass `skill`, an optional `skill_id` to select a source, and `message` as the arguments to `ryn_create_chat` or `ryn_send`. Ryn resolves the selection in the worker’s project. Local settings commands and Claude built-ins are excluded from delegation.
@@ -75,19 +98,21 @@ To try a real request, use **Home → Add project** to register a folder, then a
 
 ### Managed CLI chats
 
-Select **Use managed chat** in a Codex or Claude profile to use the composer when starting chats manually. Delegated work always uses managed mode. Codex uses `codex app-server --stdio`. Claude Code uses `claude --print` with bidirectional stream JSON. The adapters were checked with Codex CLI 0.179.0 and Claude Code 2.1.353. Custom CLI wrappers must support these protocols and flags. Ryn forwards supported approval requests and rejects unsupported requests. Non-interactive Claude Code skips its workspace trust dialog. Only delegate in trusted folders. Plain terminal sessions and arbitrary custom programs cannot be steered through the managed chat controls.
+Select **Managed chat** under **Chat mode** in a Codex or Claude profile to use the composer when starting chats manually. Delegated work always uses managed mode. Codex uses `codex app-server --stdio`. Claude Code uses `claude --print` with bidirectional stream JSON. The adapters were checked with Codex CLI 0.179.0 and Claude Code 2.1.353. Custom CLI wrappers must support these protocols and flags. Ryn forwards supported approval requests and rejects unsupported requests. Non-interactive Claude Code skips its workspace trust dialog. Only delegate in trusted folders. Plain terminal sessions and arbitrary custom programs cannot be steered through the managed chat controls.
 
 Authentication stays with the installed harness. Use credentials authorized for the selected mode. Check the [Codex app-server authentication guidance](https://developers.openai.com/codex/app-server) and [Claude Code credential and product terms](https://code.claude.com/docs/en/legal-and-compliance) before distributing or automating an integration. Ryn does not extract subscription tokens. Native profiles require a separately configured endpoint.
 
 ## Agent profiles
 
-Open **Settings → Agents → Agent profiles → Add profile** or create your first profile from **New chat**. Choose an agent, give the profile a unique name and click **Create profile**. Select **Make default** to change the launcher for future chats. The first profile is the default. The pencil opens editing and removal. Removing the default promotes the next profile.
+Open **Settings → Agents → Agent profiles → Add profile** or click **+** beside a project and choose **Add profile…** to create your first profile. Choose an agent and keep the suggested name or type your own. For Codex and Claude, leave the model blank to use the CLI default. Choose **Terminal** or **Managed chat** and an optional **Approval mode** for new chats, then click **Create profile**. Terminal chats start the CLI in that mode. Pressing **Enter** in the name field also saves the profile. Select **Make default** to change the launcher for future chats. The first profile is the default. The pencil opens editing and removal. Removing the default promotes the next profile.
 
-- **Codex** and **Claude** support local chat history. Use **Default** for your CLI login. Set an optional CLI config folder for a separate account. This sets `CODEX_HOME` or `CLAUDE_CONFIG_DIR` for checks, sign-in and chats.
-- Choose **Custom** under **Configuration** to change how Codex or Claude starts while keeping chat capture. For direct terminal chats, ryn adds `--no-daemon` to Codex and `--session-id <uuid>` to Claude.
+- **Codex** and **Claude** support local chat history. Use **Default** for your CLI login. Open **CLI settings** to set a config folder for a separate account. This sets `CODEX_HOME` or `CLAUDE_CONFIG_DIR` for checks, sign-in and chats.
+- Choose **Custom** under **CLI settings → Configuration** to change how Codex or Claude starts while keeping chat capture. For direct terminal chats, ryn adds `--no-daemon` to Codex and `--session-id <uuid>` to Claude.
 - Choose **Custom** under **Agent** for another program or wrapper. ryn launches it in a project terminal with the arguments you specify. These sessions have no chat capture. An optional config folder sets `XDG_CONFIG_HOME`.
 
-Select **Start chat** in a project to launch the default profile. The profile button opens the profile list. The adjacent arrow launches a one-off profile or opens project defaults. **Open terminal** launches your local shell. Drag the window title bar, Settings header or blurred background to move the entire window. Escape or a click outside closes Settings and discards unsaved edits.
+Right-click a project to start a chat with a specific profile, open a terminal in that folder or edit **Project defaults**. Choose the model and effort in a managed chat or use the CLI’s own controls in a terminal chat. Drag the main title bar to move the window. Dialogs open centered over a blurred background and have no drag handles.
+
+Open **Instructions and permissions** to set the profile prompt, memory preference and tool permissions. Use **Back to profile** to return to the main form with your edits intact.
 
 ### Custom configuration
 
@@ -122,24 +147,32 @@ Adjust the paths, arguments and mappings for your setup. Start the router separa
 
 ## Shortcuts
 
-| Shortcut             | Action                        |
-| -------------------- | ----------------------------- |
-| Ctrl + ,             | Open or close Settings        |
-| Ctrl + Shift + H     | Home                          |
-| Ctrl + Shift + Y     | Chat history                  |
-| Ctrl + Shift + O     | Add project                   |
-| Ctrl + Shift + N     | New chat                      |
-| Ctrl + Shift + T     | Open terminal                 |
-| Ctrl + Shift + W     | Close active session          |
-| Ctrl + Shift + C / V | Copy or paste in the terminal |
+| Shortcut             | Action                         |
+| -------------------- | ------------------------------ |
+| Ctrl + ,             | Open or close Settings         |
+| Ctrl + Shift + H     | Home                           |
+| Ctrl + Shift + Y     | Archive                        |
+| Ctrl + Shift + O     | Add project                    |
+| Ctrl + Shift + N     | Choose a terminal or profile   |
+| Ctrl + Shift + T     | Open terminal                  |
+| Ctrl + Shift + W     | Archive chat or close terminal |
+| Ctrl + Shift + C / V | Copy or paste in the terminal  |
 
-## Chat history
+## Archive
 
-Start a chat with **Start chat** and look for **Saved to chat history** below the terminal. Open **Chat history** from the sidebar or press **Ctrl + Shift + Y** to read the saved text. **Refresh** reloads the list. Reopen a chat to see newly saved messages. Once the session ends, **Delete copy** removes the conversation from ryn and leaves the agent’s files intact.
+Saved conversations stay under their project when you quit and reopen Ryn. After a restart the sidebar shows the session name or the first message of each saved chat. Select a managed chat to continue it. Closing a terminal leaves its captured conversation under the project. Select it to read the transcript and choose **Resume** to start the CLI again.
+
+Right-click a chat in the sidebar and choose **Rename**. Enter a session name and select **Save**. Closing with unsaved changes lets you keep editing or discard them. The name stays with the saved conversation when you switch profiles, restart Ryn or restore it from Archive. For a plain terminal, the name lasts until the session ends.
+
+To move a conversation to **Archive**, right-click it and choose **Archive**, then confirm **Archive chat**. You can also use **Ctrl + Shift + W** in a managed chat. Open **Archive** above Settings or press **Ctrl + Shift + Y** to search by title, project or profile. Select a row to read the messages.
+
+Earlier versions did not record which chats you archived. On upgrade, existing saved chats appear under their projects.
+
+- **Restore** reopens a managed chat under its project with its saved conversation, model and effort. For Codex and Claude terminals, Ryn uses the original CLI session ID and profile. The project must be registered and the original session must still be available to the CLI. You can read the archived messages even if the original files are gone.
+- **Delete permanently** removes the chat, its messages, summaries and usage records from Ryn after confirmation. It leaves project files, separately saved memories and provider history intact.
+- Empty chats, unsent drafts, shell output and custom programs have no archived conversation. In a supported terminal, **Messages saved locally** means Ryn has captured messages. The orchestrator keeps its own conversation.
 
 ryn keeps a local SQLite database at `$XDG_DATA_HOME/ryn/ryn.db` (normally `~/.local/share/ryn/ryn.db`). Each chat has a project path, profile, provider session ID, timestamps and ordered user and assistant text. The file is created with owner-only permissions (0600). **Messages are stored in plaintext**, including any secrets you paste into a prompt or receive in a reply. Removing a project from Home keeps its history.
-
-The reader uses only this database, so saved messages remain readable if the original session files disappear. To resume with the agent’s full context, use the matching CLI’s resume command in the project terminal while the original session still exists. Agent memories and instructions remain under the agent’s control.
 
 ### Database explorer
 
@@ -149,7 +182,7 @@ Double-click a row or select **Inspect row** to read and copy full field values.
 
 ### How capture works
 
-ryn reads structured messages from the initial Codex or Claude session launched by **Start chat**, including custom configurations. It skips shell sessions, terminal scrollback, tool records, attachments and agent memory. It does not import older sessions or follow switches to other sessions inside a CLI. Use **Start chat** for each conversation you want to save.
+ryn reads structured messages from the initial Codex or Claude session launched by ryn, including custom configurations. It skips shell sessions, terminal scrollback, tool records, attachments and agent memory. It captures new messages in restored conversations under the same local ID. It does not import unrelated sessions or follow switches to other sessions inside a CLI. Open a new chat for each conversation you want to save.
 
 | CLI         | Source used while saving                                                                                                                        | Memory and instructions                                                                        |
 | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
@@ -178,4 +211,4 @@ Run `cargo test --locked -- --ignored` from a graphical desktop to exercise four
 
 The shared motion settings scale the `QUICK` (100 ms), `NORMAL` (180 ms) and `LONG` (260 ms) durations. Use `transitions::stack` for crossfades, `enter` for content changes, `busy` for pending work and `animate` for custom frame callbacks. Use `transitions::slide` to wrap a sidebar and toggle it with `set_reveal_child`. For an overlay, keep a `transitions::Fade` alongside its widget and call `show(true)` or `show(false)`. The second argument to `Fade::new` sets the upward travel in pixels for a centered widget. Pass zero for a plain fade. Both effects respect GTK’s animation preference.
 
-`modal::Modal` provides the blurred backdrop, disables the workspace and restores keyboard focus on close. It captures the background when opened and refreshes it on resize. The terminal continues to run behind the snapshot. Wrap a dialog heading with `Modal::drag_handle` to let it move the parent window. `connect_dismiss` distinguishes a backdrop click from a drag using GTK’s drag threshold.
+`modal::Modal` provides the blurred backdrop, disables the workspace and restores keyboard focus on close. It captures the background when opened and refreshes it on resize. The terminal continues to run behind the snapshot. `modal::attach_dialog` places dialogs above the workspace and blurs the content beneath them, including any open editors. `connect_dismiss` distinguishes a backdrop click from a drag using GTK’s drag threshold.

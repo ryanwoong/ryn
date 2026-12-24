@@ -3,11 +3,13 @@ mod records;
 mod skills;
 pub use bridge::BridgePanel;
 
+use crate::view::Describe;
 use crate::{
     App,
     history::History,
     icons::{Icon, icon},
     profile::{Agent, Profile},
+    runtime::models::Catalog,
     tools::TOOLS,
     view::{button, label, styled},
     workspace::{MAIN, Options, Policy, Project, ROLE, Result, Workspace},
@@ -124,9 +126,42 @@ fn dropdown(items: impl IntoIterator<Item = (String, String)>, value: &str) -> C
             renderer.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         }
     }
-    c.connect_changed(|combo| combo.set_tooltip_text(combo.active_text().as_deref()));
-    c.set_tooltip_text(c.active_text().as_deref());
+    c.connect_changed(|combo| combo.describe(combo.active_text().as_deref()));
+    c.describe(c.active_text().as_deref());
     c
+}
+fn fill_modes(combo: &ComboBoxText, kind: Profile, value: &str) {
+    combo.remove_all();
+    combo.append(Some(""), "CLI default");
+    for mode in crate::modes::list(kind) {
+        combo.append(Some(mode.id), mode.title);
+    }
+    if !combo.set_active_id(Some(value)) {
+        combo.set_active_id(Some(""));
+    }
+}
+/// The approval mode dropdown, with a warning under the modes that skip approvals.
+fn approval_field(kind: Profile, value: &str) -> (Box, ComboBoxText) {
+    let field = Box::new(Vertical, 6);
+    let combo = dropdown(std::iter::empty(), "");
+    fill_modes(&combo, kind, value);
+    let warning = label(
+        "Chats with this profile start without asking before tools run. Delegated chats use the CLI default instead.",
+        "approval-warning",
+    );
+    warning.set_line_wrap(true);
+    warning.set_max_width_chars(62);
+    warning.set_xalign(0.);
+    warning.set_no_show_all(true);
+    let update = clone!(@weak warning => move |combo: &ComboBoxText| {
+        let id = pick(combo);
+        warning.set_visible(crate::modes::list(Profile::Claude).iter().chain(crate::modes::list(Profile::Codex)).any(|m| m.danger && m.id == id));
+    });
+    update(&combo);
+    combo.connect_changed(update);
+    field.add(&combo);
+    field.add(&warning);
+    (field, combo)
 }
 fn pick(c: &ComboBoxText) -> String {
     c.active_id().unwrap_or_default().into()
@@ -222,12 +257,139 @@ impl Permissions {
             .collect()
     }
 }
+
+pub struct ProviderModels {
+    pub combo: ComboBoxText,
+    catalog: std::cell::RefCell<Catalog>,
+    request: std::cell::Cell<u64>,
+}
+
+impl ProviderModels {
+    fn selected(&self) -> Result<String> {
+        let id = pick(&self.combo);
+        let catalog = self.catalog.borrow();
+        if !catalog.models.iter().any(|item| item.id == id) {
+            return Err("Choose a model from the selected provider.".into());
+        }
+        Ok(id)
+    }
+
+    fn populate(&self, list: Catalog) {
+        let model = &self.combo;
+        let current = pick(model);
+        model.remove_all();
+        for item in &list.models {
+            model.append(Some(&item.id), &item.id);
+        }
+        let only = list.models.len() == 1;
+        self.catalog.replace(list);
+        if current.is_empty() && only {
+            model.set_active(Some(0));
+        } else if !model.set_active_id(Some(&current)) {
+            // Keep the draft unchanged if discovery can no longer find the saved ID.
+            model.prepend(Some(&current), "Choose a model");
+            model.set_active(Some(0));
+        }
+        model.set_sensitive(true);
+    }
+
+    fn new(app: &Rc<App>, row: &Box, provider: &ComboBoxText, saved: &str) -> Rc<Self> {
+        let initial = if saved.is_empty() {
+            "Choose a model"
+        } else {
+            saved
+        };
+        let model = dropdown([(saved.into(), initial.into())], saved);
+        model.set_sensitive(false);
+        let status = label("", "muted");
+        status.set_line_wrap(true);
+        status.set_max_width_chars(60);
+        row.pack_start(&status, true, true, 0);
+        let refresh = crate::view::tool(Icon::Refresh, "Refresh models");
+        row.add(&refresh);
+
+        let models = Rc::new(Self {
+            combo: model.clone(),
+            catalog: Default::default(),
+            request: Default::default(),
+        });
+        model.connect_changed(clone!(@weak status, @weak models => move |model| {
+            let list = models.catalog.borrow();
+            let id = pick(model);
+            if let Some(item) = list.models.iter().find(|item| item.id == id) {
+                let limits = item.limits.summary();
+                status.set_text(if limits.is_empty() {
+                    "This provider didn’t report token limits for this model."
+                } else {
+                    &limits
+                });
+            } else if !list.models.is_empty() {
+                status.set_text(if id.is_empty() {
+                    "Choose a model from this provider."
+                } else {
+                    "The previous model is unavailable. Choose another model."
+                });
+            }
+        }));
+
+        let load = clone!(@weak app, @weak provider, @weak status, @weak refresh, @weak models => move || {
+            models.catalog.take();
+            let version = models.request.get() + 1;
+            models.request.set(version);
+            let id = pick(&provider);
+            models.combo.set_sensitive(false);
+            refresh.set_sensitive(!id.is_empty());
+            let workspace = match Workspace::load(&app.config) {
+                Ok(workspace) => workspace,
+                Err(e) => return status.set_text(&e),
+            };
+            let Some(connection) = workspace.providers.get(&id).cloned() else {
+                return status.set_text("Choose a saved provider to see its models.");
+            };
+            refresh.set_sensitive(false);
+            status.set_text("Loading models…");
+            glib::MainContext::default().spawn_local(clone!(@weak models, @weak refresh, @weak status => async move {
+                let result = gtk::gio::spawn_blocking(move || crate::runtime::catalog(&connection)).await;
+                if version != models.request.get() {
+                    return;
+                }
+                refresh.set_sensitive(true);
+                let Ok(Ok(list)) = result else {
+                    return status.set_text("Couldn’t load models. Check the provider and try again.");
+                };
+                if list.models.is_empty() {
+                    return status.set_text("This provider returned no models.");
+                }
+                models.populate(list);
+            }));
+        });
+        row.connect_map(clone!(@strong load, @weak models => move |_| {
+            if models.request.get() == 0 {
+                load();
+            }
+        }));
+        refresh.connect_clicked(clone!(@strong load => move |_| load()));
+        provider.connect_changed(clone!(@weak model => move |_| {
+            model.remove_all();
+            model.append(Some(""), "Choose a model");
+            model.set_active(Some(0));
+            load();
+        }));
+        models
+    }
+}
+
 pub struct ProfileFields {
-    pub page: Box,
-    pub native: Box,
-    pub managed: CheckButton,
+    pub connection: Box,
+    pub discovery: Box,
+    pub generation: Box,
+    pub instructions: Box,
     provider: ComboBoxText,
-    pub model: Entry,
+    pub cli_model: Entry,
+    /// The approval mode new chats start with, for Claude Code and Codex.
+    pub approval: Box,
+    mode: ComboBoxText,
+    pub native_model: Rc<ProviderModels>,
     prompt: TextView,
     temperature: Entry,
     output: Entry,
@@ -238,25 +400,19 @@ pub struct ProfileFields {
     servers: Rc<std::cell::RefCell<BTreeMap<String, CheckButton>>>,
 }
 impl ProfileFields {
-    pub fn new(app: &Rc<App>, dialog: &gtk::Window, a: &Agent) -> Self {
+    pub fn new(app: &Rc<App>, dialog: &Box, a: &Agent) -> Self {
         let o = &a.options;
         let w = Workspace::load(&app.config).unwrap_or_default();
-        let page = Box::new(Vertical, 12);
-        let model = entry(&page, "Model", &o.model, "Use harness default");
-        let managed = check(
-            &page,
-            "Use managed chat with Ryn tools instead of a terminal",
-            o.managed,
-        );
-        managed.set_no_show_all(true);
-        let native = Box::new(Vertical, 10);
+        let native = a.kind == Profile::Native;
+        let cli_model = input(if native { "" } else { &o.model }, "CLI default");
+        let (approval, mode) = approval_field(a.kind, &o.mode);
         let provider = dropdown(
             std::iter::once((String::new(), "Choose a provider".into())).chain(
                 w.providers
                     .iter()
                     .map(|(id, p)| (id.clone(), p.name.clone())),
             ),
-            &o.provider,
+            if native { &o.provider } else { "" },
         );
         let connection = Box::new(Horizontal, 8);
         connection.pack_start(&provider, true, true, 0);
@@ -264,21 +420,23 @@ impl ProfileFields {
         add.connect_clicked(clone!(@weak app, @weak dialog, @weak provider => move |_| {
             app.add_profile_provider(&dialog, &provider);
         }));
-        row(&native, "Provider", &connection);
-        note(
-            &native,
-            "To look up model IDs, open the saved provider in Agents → Providers.",
+        let discovery = Box::new(Horizontal, 10);
+        let native_model = ProviderModels::new(
+            app,
+            &discovery,
+            &provider,
+            if native { &o.model } else { "" },
         );
-        let probe = action(&native, "Test instructions and tools");
+        let generation = Box::new(Vertical, 16);
+        let probe = action(&generation, "Test instructions and tools");
         let status = label(
             "Sends one test prompt. No workspace data or real tools are included.",
             "muted",
         );
         status.set_line_wrap(true);
         status.set_max_width_chars(62);
-        native.add(&status);
-        probe.connect_clicked(clone!(@weak app, @weak model, @weak provider, @weak status => move |b| {
-            let id = model.text().trim().to_owned();
+        generation.add(&status);
+        probe.connect_clicked(clone!(@weak app, @weak native_model, @weak provider, @weak status => move |b| {
             let connections = match Workspace::load(&app.config) {
                 Ok(w) => w.providers,
                 Err(e) => return status.set_text(&e),
@@ -286,9 +444,10 @@ impl ProfileFields {
             let Some(endpoint) = connections.get(&pick(&provider)).cloned() else {
                 return status.set_text("Choose a saved provider.");
             };
-            if id.is_empty() {
-                return status.set_text("Enter a model ID first.");
-            }
+            let id = match native_model.selected() {
+                Ok(id) => id,
+                Err(e) => return status.set_text(&e),
+            };
             status.set_text("Testing the selected model…");
             b.set_sensitive(false);
             let button = b.clone();
@@ -305,7 +464,6 @@ impl ProfileFields {
                 button.set_sensitive(true);
             });
         }));
-        let generation = section(&native, "Generation and external tools");
         let temperature = entry(
             &generation,
             "Temperature",
@@ -345,26 +503,26 @@ impl ProfileFields {
                 });
             }),
         );
-        native.show_all();
-        native.set_no_show_all(true);
-        page.add(&native);
-        let prompt = text(
-            &page,
-            "Instructions · appended for CLI agents, system prompt for Ryn Native",
-            &o.instructions,
+        let instructions = Box::new(Vertical, 16);
+        let prompt = text(&instructions, "Profile instructions", &o.instructions);
+        note(
+            &instructions,
+            "Ryn appends these instructions to the CLI prompt or uses them as the system prompt for Ryn Native.",
         );
-        let reset = action(&page, "Restore default");
+        let reset = action(&instructions, "Restore default");
         reset.connect_clicked(clone!(@weak prompt=>move |_|prompt.buffer().unwrap().set_text("")));
-        let memory = check(&page, "Use memory in managed chats", !o.no_memory);
-        let permissions = Permissions::new(&page, &o.permissions, false);
-        page.show_all();
-        page.set_no_show_all(true);
+        let memory = check(&instructions, "Use memory in managed chats", !o.no_memory);
+        let permissions = Permissions::new(&instructions, &o.permissions, false);
         Self {
-            page,
-            native,
-            managed,
+            connection,
+            discovery,
+            generation,
+            instructions,
             provider,
-            model,
+            cli_model,
+            approval,
+            mode,
+            native_model,
             prompt,
             temperature,
             output,
@@ -375,15 +533,24 @@ impl ProfileFields {
             servers,
         }
     }
-    pub fn read(&self, kind: Profile) -> Result<Options> {
+    /// Offers the modes of `kind`, keeping the choice when it still applies.
+    pub fn show_modes(&self, kind: Profile) {
+        fill_modes(&self.mode, kind, &pick(&self.mode));
+    }
+    pub fn read(&self, kind: Profile, managed: bool) -> Result<Options> {
         if kind == Profile::Custom {
             return Ok(Options::default());
         }
+        let (provider, model) = if kind == Profile::Native {
+            (pick(&self.provider), self.native_model.selected()?)
+        } else {
+            (String::new(), self.cli_model.text().trim().into())
+        };
         Ok(Options {
-            provider: pick(&self.provider),
-            model: self.model.text().trim().into(),
+            provider,
+            model,
             instructions: content(&self.prompt),
-            managed: self.managed.is_active(),
+            managed,
             temperature: self.temperature.text().trim().into(),
             output: self
                 .output
@@ -392,6 +559,11 @@ impl ProfileFields {
                 .parse()
                 .map_err(|_| "Use a number for output tokens.")?,
             reasoning: self.reasoning.text().trim().into(),
+            mode: if crate::modes::list(kind).is_empty() {
+                String::new()
+            } else {
+                pick(&self.mode)
+            },
             stream: self.stream.is_active(),
             no_memory: !self.memory.is_active(),
             permissions: self.permissions.read(),
@@ -440,6 +612,7 @@ impl Section {
 
 pub struct SettingsPanel {
     pub page: Box,
+    pub draft: crate::modal::Draft,
     links: Vec<(Section, gtk::RadioButton)>,
     current: std::cell::Cell<Section>,
     content: Box,
@@ -477,6 +650,7 @@ impl SettingsPanel {
         Self {
             page,
             links,
+            draft: Default::default(),
             content,
             current: std::cell::Cell::new(sections[0]),
         }
@@ -559,6 +733,7 @@ impl App {
 
     pub fn settings_page(self: &Rc<Self>, section: Section, target: &str) {
         let panel = self.settings_panel(section);
+        panel.draft.clear();
         if panel.current.replace(section) == Servers {
             self.ui.settings.bridge.detach();
         }
@@ -608,15 +783,15 @@ impl App {
         let previous = self.chats.borrow().get(MAIN).cloned();
         if let Some(ref c) = previous
             && c.busy()
-            && (old.profile != w.profile || old.model != w.model)
+            && (old.profile != w.profile || old.model != w.model || old.reasoning != w.reasoning)
         {
             return Err("Stop the current orchestrator turn first.".into());
         }
         w.save(&self.config)?;
-        self.refresh_defaults();
         if let Some(c) = previous
             && !c.busy()
-            && w.resolve(&self.agents.borrow(), None, "", "").ok().as_ref() != Some(&c.agent)
+            && w.resolve(&self.agents.borrow(), None, "", "").ok().as_ref()
+                != Some(&c.selected_agent())
         {
             let visible = self.ui.pages.visible_child().as_ref() == Some(c.page.upcast_ref());
             self.dismiss_chat(&c);
@@ -632,8 +807,10 @@ impl App {
     fn save_button(
         self: &Rc<Self>,
         header: &Box,
+        fields: &impl IsA<gtk::Widget>,
         apply: impl Fn(&mut Workspace) -> Result<()> + 'static,
     ) {
+        self.ui.settings.workspace.draft.track(fields);
         let b = primary(header, "Save changes");
         let app = self;
         b.connect_clicked(clone!(@weak app => move |b| {
@@ -644,6 +821,7 @@ impl App {
             };
             match save() {
                 Ok(()) => {
+                    app.ui.settings.workspace.draft.mark_saved();
                     b.set_label("✓ Saved");
                     glib::timeout_add_local_once(
                         std::time::Duration::from_millis(1300),
@@ -707,7 +885,10 @@ impl App {
         form.add(&tasks);
         let perms = Permissions::new(form, &w.permissions, true);
         let weak = Rc::downgrade(self);
-        self.save_button(header, move |w| {
+        self.save_button(header, form, move |w| {
+            if w.profile != pick(&profile) || w.model != model.text().trim() {
+                w.reasoning = None;
+            }
             w.profile = pick(&profile);
             w.model = model.text().trim().into();
             w.role = content(&prompt);
@@ -761,7 +942,7 @@ impl App {
             form,
             "These limits apply to Ryn’s context and handovers. External harnesses manage their own windows. Chat history is kept locally even when memory is off.",
         );
-        self.save_button(header, move |w| {
+        self.save_button(header, form, move |w| {
             let number = |e: &Entry| {
                 e.text()
                     .trim()
@@ -853,7 +1034,7 @@ impl App {
                 )
             })
             .collect::<Vec<_>>();
-        self.save_button(header, move |w| {
+        self.save_button(header, form, move |w| {
             let project = Project {
                 profile: pick(&profile),
                 model: model.text().trim().into(),
@@ -927,7 +1108,7 @@ impl App {
             c.connect_changed(move |_| update());
         }
         global.buffer().unwrap().connect_changed(move |_| update());
-        self.save_button(header, move |w| {
+        self.save_button(header, &global.clone(), move |w| {
             w.global = content(&global);
             Ok(())
         });

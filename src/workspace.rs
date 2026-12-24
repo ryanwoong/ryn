@@ -25,6 +25,8 @@ pub struct Options {
     pub temperature: String,
     pub output: u32,
     pub reasoning: String,
+    /// The approval mode for Claude Code and Codex; empty uses the CLI's own.
+    pub mode: String,
     pub stream: bool,
     pub no_memory: bool,
     pub permissions: BTreeMap<String, Policy>,
@@ -40,7 +42,11 @@ impl Options {
         {
             return Err("Use a temperature from 0 to 2.".into());
         }
-        if self.instructions.contains('\0') || self.model.contains('\0') {
+        if self.instructions.contains('\0')
+            || self.model.contains('\0')
+            || self.reasoning.contains('\0')
+            || self.mode.contains(char::is_control)
+        {
             return Err("Invalid profile text.".into());
         }
         Ok(())
@@ -70,10 +76,18 @@ impl Provider {
                     .into(),
             );
         }
-        if u.scheme() == "http"
-            && !matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
-        {
-            return Err("Use HTTPS outside localhost.".into());
+        if u.scheme() == "http" {
+            let host = u.host_str().unwrap_or_default();
+            if !matches!(host, "localhost" | "[::1]")
+                && !host
+                    .parse::<std::net::Ipv4Addr>()
+                    .is_ok_and(|ip| ip.is_loopback() || ip.is_private())
+            {
+                return Err(
+                    "HTTP requires localhost or a private IPv4 address. Use HTTPS for other hosts."
+                        .into(),
+                );
+            }
         }
         if !self.secret.is_empty() && !glib::uuid_string_is_valid(&self.secret) {
             return Err("Invalid wallet reference.".into());
@@ -110,6 +124,7 @@ pub struct Workspace {
     pub global: String,
     pub profile: String,
     pub model: String,
+    pub reasoning: Option<String>,
     pub role: String,
     pub monitor: bool,
     pub follow_up: bool,
@@ -132,6 +147,7 @@ impl Default for Workspace {
             global: String::new(),
             profile: String::new(),
             model: String::new(),
+            reasoning: None,
             role: ROLE.into(),
             monitor: true,
             follow_up: false,
@@ -239,6 +255,12 @@ impl Workspace {
         } else if requested.is_empty() && !preferred.is_empty() {
             agent.options.model = preferred.clone()
         }
+        if folder.is_none()
+            && requested.is_empty()
+            && let Some(effort) = &self.reasoning
+        {
+            agent.options.reasoning = effort.clone();
+        }
         Ok(agent)
     }
     pub fn instructions(&self, agent: &Agent, folder: Option<&Path>) -> String {
@@ -330,9 +352,35 @@ mod tests {
         assert!(w.resolve(&agents[..1], Some(path), "", "").is_err());
     }
     #[test]
-    fn rejects_credential_bearing_urls() {
+    fn allows_http_for_local_and_private_providers() {
+        for url in [
+            "http://localhost:8080/v1",
+            "http://127.0.0.1:8080/v1",
+            "http://[::1]:8080/v1",
+            "http://10.0.0.173:8080/v1",
+            "http://172.16.0.1/v1",
+            "http://172.31.255.254/v1",
+            "http://192.168.1.100/v1",
+            "https://example.org/v1",
+        ] {
+            Provider {
+                name: "test".into(),
+                url: url.into(),
+                ..Default::default()
+            }
+            .validate()
+            .unwrap();
+        }
+    }
+    #[test]
+    fn rejects_public_http_and_credential_bearing_urls() {
         for url in [
             "http://example.org",
+            "http://10.0.0.173.example.org/v1",
+            "http://172.15.255.255/v1",
+            "http://172.32.0.1/v1",
+            "http://169.254.169.254/v1",
+            "http://user:password@10.0.0.173/v1",
             "https://user@host",
             "https://host/path?key=value",
             "file:///tmp/secret",

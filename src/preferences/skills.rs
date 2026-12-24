@@ -1,4 +1,5 @@
 use super::*;
+use crate::view::Describe;
 use crate::{
     skills::{self, Kind, Skill},
     view::clipped,
@@ -13,7 +14,7 @@ fn update(app: &Rc<App>, change: impl FnOnce(&mut Workspace)) -> Result<()> {
 fn show_skill(app: &Rc<App>, list: &Box, item: Skill, w: &Workspace) {
     let line = Box::new(Horizontal, 8);
     let enabled = CheckButton::new();
-    enabled.set_tooltip_text(Some("Show in Ryn"));
+    enabled.describe(Some("Show in Ryn"));
     enabled.set_active(item.available(w));
     enabled.set_sensitive(item.issue().is_none());
     line.add(&enabled);
@@ -23,7 +24,7 @@ fn show_skill(app: &Rc<App>, list: &Box, item: Skill, w: &Workspace) {
     origin.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
     details.add(&origin);
     details.add(&clipped(item.issue().unwrap_or(&item.description), "muted"));
-    details.set_tooltip_text(Some(&format!("{}\n{}", item.source, item.description)));
+    details.describe(Some(&format!("{}\n{}", item.source, item.description)));
     line.pack_start(&details, true, true, 0);
     list.add(&line);
     let id = item.id.clone();
@@ -53,7 +54,7 @@ impl App {
         let refresh = action(header, "Refresh");
         let add = action(header, "Add directory");
         let mut agents = profiles(self);
-        agents[0].1 = "Portable library".into();
+        agents[0].1 = "Ryn skills".into();
         let profile = select(form, "Profile", agents, "");
         let initial = self
             .folder
@@ -70,7 +71,7 @@ impl App {
         );
         note(
             form,
-            "Choose a CLI profile to discover its commands. Portable skills send Markdown to the selected model. Only use trusted sources. Visibility changes save immediately and apply to Ryn across chats. Each CLI still controls its own tools and automatic invocation.",
+            "Each chat lists only its own agent's skills. Choose a Claude or Codex profile to see what its CLI reports. Ryn skills and the directories below are for Ryn Native, which sends their Markdown to the selected model. Only use trusted sources. Visibility changes save immediately and apply to Ryn across chats. Each CLI still controls its own tools and automatic invocation.",
         );
         let dirs = section(form, "Skill directories");
         let search = input("", "Search skills and sources");
@@ -110,7 +111,7 @@ impl App {
                 let id=pick(&profile);
                 let target=(!main).then_some(folder.as_path());
                 let agent=if id.is_empty(){Agent::from(Profile::Native)}else{w.resolve(&app.agents.borrow(),target,&id,"")?};
-                for (path,_,_) in skills::roots(agent.kind,&app.config,target){
+                for path in skills::roots(agent.kind,&app.config,target){
                     note(&dirs,&crate::display_path(&path));
                 }
                 for path in &w.skill_dirs{

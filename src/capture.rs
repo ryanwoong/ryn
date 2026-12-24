@@ -1,7 +1,8 @@
 use crate::{
-    history::{Chat, History, Message},
+    history::{Chat, History, Message, TerminalProfile},
     profile::{Agent, Launch, Profile},
     sqlite::Connection,
+    traces::{self, message_text},
 };
 use gtk::glib;
 use serde_json::Value;
@@ -10,7 +11,10 @@ use std::{
     fs,
     io::{BufRead, BufReader, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
     thread,
     time::Duration,
 };
@@ -27,14 +31,29 @@ enum Source {
 
 pub struct Capture {
     chat: Chat,
+    profile: TerminalProfile,
     source: Source,
     cursor: i64,
+    /// Steps since the last reply, carried between reads of a Claude session.
+    segments: traces::Segments,
 }
 
 impl Capture {
-    pub fn prepare(profile: &Agent, folder: &Path, launch: &mut Launch) -> Option<Self> {
-        let id = glib::uuid_string_random().to_string();
-        let mut native_id = String::new();
+    pub fn prepare(
+        profile: &Agent,
+        folder: &Path,
+        launch: &mut Launch,
+        resume: Option<(String, String)>,
+    ) -> Result<Option<Self>, String> {
+        let restoring = resume.is_some();
+        let (id, mut native_id) =
+            resume.unwrap_or_else(|| (glib::uuid_string_random().to_string(), String::new()));
+        if restoring && !glib::uuid_string_is_valid(&native_id) {
+            return Err(
+                "The original session ID is unavailable. Your saved messages are still available."
+                    .into(),
+            );
+        }
         let home = |var: &str, default: &str| {
             launch
                 .environment
@@ -50,26 +69,55 @@ impl Capture {
                 })
         };
         let source = match profile.kind {
-            Profile::Native | Profile::Shell | Profile::Custom => return None,
+            Profile::Native | Profile::Shell | Profile::Custom => return Ok(None),
             Profile::Claude => {
-                native_id = id.clone();
-                launch
-                    .argv
-                    .extend(["--session-id".into(), id.clone().into()]);
-                Source::Claude {
-                    projects: home("CLAUDE_CONFIG_DIR", ".claude").join("projects"),
-                    file: None,
-                }
+                let projects = home("CLAUDE_CONFIG_DIR", ".claude").join("projects");
+                let file = if restoring {
+                    let file = claude_file(&projects, &native_id)?.ok_or(
+                        "Claude no longer has this session in the configured folder. Your saved messages are still available."
+                    )?;
+                    launch
+                        .argv
+                        .extend(["--resume".into(), native_id.clone().into()]);
+                    Some(file)
+                } else {
+                    native_id = id.clone();
+                    launch
+                        .argv
+                        .extend(["--session-id".into(), id.clone().into()]);
+                    None
+                };
+                Source::Claude { projects, file }
             }
             Profile::Codex => {
-                // The private TUI process owns its thread lock even with multiple chats in one folder.
+                let home = home("CODEX_HOME", ".codex");
                 launch.argv.push("--no-daemon".into());
-                Source::Codex {
-                    home: home("CODEX_HOME", ".codex"),
+                if restoring {
+                    let path = home.join("thread_history_1.sqlite");
+                    if !path.is_file()
+                        || Connection::open(&path, true)?
+                            .query(
+                                "SELECT 1 FROM thread_items WHERE thread_id=? LIMIT 1",
+                                &[&native_id],
+                            )?
+                            .is_empty()
+                    {
+                        return Err("Codex no longer has this thread in the configured folder. Your saved messages are still available.".into());
+                    }
+                    launch
+                        .argv
+                        .extend(["resume".into(), native_id.clone().into()]);
                 }
+                Source::Codex { home }
             }
         };
-        Some(Self {
+        Ok(Some(Self {
+            profile: TerminalProfile {
+                agent: profile.id.clone(),
+                kind: profile.kind.name().into(),
+                model: profile.options.model.clone(),
+                effort: profile.options.reasoning.clone(),
+            },
             chat: Chat {
                 id,
                 folder: folder.to_string_lossy().into_owned(),
@@ -78,11 +126,13 @@ impl Capture {
             },
             source,
             cursor: -1,
-        })
+            segments: Default::default(),
+        }))
     }
 
     fn sync(&mut self, history: &History, pid: i32) -> Result<bool, String> {
-        let (next, messages) = match &mut self.source {
+        let folder = PathBuf::from(&self.chat.folder);
+        let (next, messages, steps) = match &mut self.source {
             Source::Codex { home } => {
                 if self.chat.native_id.is_empty() {
                     let Some(id) = codex_thread(home, pid)? else {
@@ -90,17 +140,45 @@ impl Capture {
                     };
                     self.chat.native_id = id;
                 }
-                codex_batch(home, &self.chat.native_id, self.cursor)?
+                let (next, messages) = codex_batch(home, &self.chat.native_id, self.cursor)?;
+                // Codex updates items in place, so read the thread's steps again.
+                let steps = if messages.is_empty() {
+                    Vec::new()
+                } else {
+                    codex_steps(home, &self.chat.native_id, &folder)?
+                };
+                (next, messages, steps)
             }
             Source::Claude { projects, file } => {
                 if file.is_none() {
                     *file = claude_file(projects, &self.chat.native_id)?;
                 }
                 let Some(path) = file else { return Ok(false) };
-                claude_batch(path, &self.chat.native_id, self.cursor.max(0))?
+                let (next, lines) =
+                    claude_lines(path, Some(&self.chat.native_id), self.cursor.max(0))?;
+                let mut messages = Vec::new();
+                let mut steps = Vec::new();
+                for (position, item) in lines {
+                    let role = item["type"].as_str().unwrap_or_default();
+                    if let Some(text) = message_text(&item["message"]["content"]) {
+                        messages.push(Message {
+                            position,
+                            role: role.into(),
+                            text,
+                        });
+                    }
+                    for event in traces::claude_events(&item, position, &folder) {
+                        steps.extend(self.segments.feed(event));
+                    }
+                }
+                (next, messages, steps)
             }
         };
-        history.store(&self.chat, &messages)?;
+        history.store_batch(&self.chat, &messages, Some(&self.profile))?;
+        for (position, record) in steps {
+            let json = serde_json::to_string(&record).map_err(|e| e.to_string())?;
+            history.save_steps(&self.chat.id, &position.to_string(), &json)?;
+        }
         self.cursor = next;
         Ok(!messages.is_empty())
     }
@@ -159,7 +237,20 @@ fn codex_batch(home: &Path, id: &str, cursor: i64) -> Result<(i64, Vec<Message>)
     Ok((next, messages))
 }
 
-fn claude_file(projects: &Path, id: &str) -> Result<Option<PathBuf>, String> {
+/// The steps before each reply in Codex thread `id`.
+fn codex_steps(home: &Path, id: &str, folder: &Path) -> Result<Vec<(i64, traces::Record)>, String> {
+    let rows = traces::codex_rows(
+        &Connection::open(&home.join("thread_history_1.sqlite"), true)?,
+        id,
+    )?;
+    let mut segments = traces::Segments::default();
+    Ok(traces::codex_events(&rows, folder)
+        .into_iter()
+        .filter_map(|event| segments.feed(event))
+        .collect())
+}
+
+pub fn claude_file(projects: &Path, id: &str) -> Result<Option<PathBuf>, String> {
     let dirs = match fs::read_dir(projects) {
         Ok(dirs) => dirs,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -172,13 +263,20 @@ fn claude_file(projects: &Path, id: &str) -> Result<Option<PathBuf>, String> {
         .find(|path| path.is_file()))
 }
 
-fn claude_batch(path: &Path, id: &str, cursor: i64) -> Result<(i64, Vec<Message>), String> {
+/// The complete user and assistant records of a Claude session file from
+/// byte `cursor` on, each with its byte offset, and the offset to read from
+/// next. With `session`, only that session's own records are kept.
+pub fn claude_lines(
+    path: &Path,
+    session: Option<&str>,
+    cursor: i64,
+) -> Result<(i64, Vec<(i64, Value)>), String> {
     let mut reader = BufReader::new(fs::File::open(path).map_err(|e| e.to_string())?);
     reader
         .seek(SeekFrom::Start(cursor as u64))
         .map_err(|e| e.to_string())?;
     let mut next = cursor;
-    let mut messages = Vec::new();
+    let mut records = Vec::new();
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -194,7 +292,7 @@ fn claude_batch(path: &Path, id: &str, cursor: i64) -> Result<(i64, Vec<Message>
         let Ok(item) = serde_json::from_slice::<Value>(&line) else {
             continue;
         };
-        if item["sessionId"] != id
+        if session.is_some_and(|id| item["sessionId"] != id)
             || ["isMeta", "isSidechain", "isCompactSummary"]
                 .iter()
                 .any(|key| item[*key] == true)
@@ -207,54 +305,41 @@ fn claude_batch(path: &Path, id: &str, cursor: i64) -> Result<(i64, Vec<Message>
         if item["message"]["role"] != role {
             continue;
         }
-        if let Some(text) = message_text(&item["message"]["content"]) {
-            messages.push(Message {
-                position,
-                role: role.into(),
-                text,
-            });
-        }
+        records.push((position, item));
     }
-    Ok((next, messages))
-}
-
-fn message_text(value: &Value) -> Option<String> {
-    let text = match value {
-        Value::String(s) => s.clone(),
-        Value::Array(parts) => parts
-            .iter()
-            .filter(|part| part["type"] == "text")
-            .filter_map(|part| part["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => return None,
-    };
-    (!text.trim().is_empty()).then(|| text.replace('\0', "�"))
+    Ok((next, records))
 }
 
 pub struct Recorder {
     pub id: String,
     pub control: Sender<Option<i32>>,
     worker: Option<thread::JoinHandle<()>>,
+    pending_title: Arc<Mutex<Option<String>>>,
 }
 
 impl Recorder {
-    pub fn is_recording(&self) -> bool {
-        self.worker
-            .as_ref()
-            .is_some_and(|worker| !worker.is_finished())
+    pub fn rename(&self, db: &History, title: &str) -> Result<(), String> {
+        let mut pending = self.pending_title.lock().unwrap();
+        *pending = if db.rename(&self.id, title)? {
+            None
+        } else {
+            Some(title.to_owned())
+        };
+        Ok(())
     }
 
     pub fn start(mut capture: Capture, data: PathBuf) -> (Self, Receiver<String>) {
         let id = capture.chat.id.clone();
         let (control, rx) = mpsc::channel();
         let (status, updates) = mpsc::channel();
+        let pending_title = Arc::new(Mutex::new(None::<String>));
+        let pending = pending_title.clone();
         let worker = thread::spawn(move || {
             let Ok(Some(pid)) = rx.recv() else { return };
             let history = match History::open(&data) {
                 Ok(history) => history,
                 Err(e) => {
-                    let _ = status.send(format!("History unavailable ({e})"));
+                    let _ = status.send(format!("Could not save messages ({e})"));
                     return;
                 }
             };
@@ -263,11 +348,21 @@ impl Recorder {
             let mut ticks = 0;
             let mut previous = String::new();
             loop {
-                let text = match capture.sync(&history, pid) {
+                let result = capture.sync(&history, pid).and_then(|changed| {
+                    if changed {
+                        let mut title = pending.lock().unwrap();
+                        if let Some(name) = title.as_deref() {
+                            history.rename(&capture.chat.id, name)?;
+                            title.take();
+                        }
+                    }
+                    Ok(changed)
+                });
+                let text = match result {
                     Ok(changed) => {
                         saved |= changed;
                         if saved {
-                            "Saved to chat history".to_string()
+                            "Messages saved locally".to_string()
                         } else if finished {
                             "No messages saved".into()
                         } else if ticks > 12 && capture.chat.native_id.is_empty() {
@@ -276,7 +371,7 @@ impl Recorder {
                             "Waiting for messages".into()
                         }
                     }
-                    Err(e) => format!("History unavailable ({e})"),
+                    Err(e) => format!("Could not save messages ({e})"),
                 };
                 if text != previous {
                     let _ = status.send(text.clone());
@@ -302,6 +397,7 @@ impl Recorder {
                 id,
                 control,
                 worker: Some(worker),
+                pending_title,
             },
             updates,
         )
@@ -340,7 +436,9 @@ mod tests {
         let root = temp.path();
         let data = root.join("data");
         let mut launch = launch(root);
-        let mut capture = Capture::prepare(&Profile::Claude.into(), root, &mut launch).unwrap();
+        let mut capture = Capture::prepare(&Profile::Claude.into(), root, &mut launch, None)
+            .unwrap()
+            .unwrap();
         let id = capture.chat.id.clone();
         assert_eq!(launch.argv, ["agent", "--session-id", &id]);
         let db = History::open(&data).unwrap();
@@ -362,15 +460,44 @@ mod tests {
         writeln!(file, "{other}\n{user}").unwrap();
         let tools = json!({"type":"user","sessionId":id,"message":{"role":"user","content":[{"type":"tool_result","content":"private"}]}});
         writeln!(file, "{tools}").unwrap();
-        let agent = json!({"type":"assistant","sessionId":id,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"private"},{"type":"text","text":"First"},{"type":"text","text":"Second"}]}});
+        let read =
+            json!({"type":"tool_use","name":"Read","input":{"file_path":root.join("src/main.rs")}});
+        let agent = json!({"type":"assistant","sessionId":id,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"Planning"},read,{"type":"text","text":"First"},{"type":"text","text":"Second"}]}});
         write!(file, "{agent}").unwrap();
         assert!(capture.sync(&db, 0).unwrap());
         assert_eq!(db.read(&id).unwrap().len(), 1);
         writeln!(file).unwrap();
         assert!(capture.sync(&db, 0).unwrap());
         assert!(!capture.sync(&db, 0).unwrap());
+        // The steps keep the reasoning and the file read, never the tool result.
+        let steps = db.thinking(&id, 0).unwrap();
+        assert_eq!(steps.len(), 1);
+        let chain = steps.values().next().unwrap();
+        assert!(chain.contains("Planning") && chain.contains("Reading src/main.rs"));
+        assert!(!chain.contains("private"));
+        let mut resumed_launch = self::launch(root);
+        let mut resumed = Capture::prepare(
+            &Profile::Claude.into(),
+            root,
+            &mut resumed_launch,
+            Some((id.clone(), id.clone())),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(resumed_launch.argv, ["agent", "--resume", &id]);
+        assert!(resumed.sync(&db, 0).unwrap());
+        assert_eq!(db.read(&id).unwrap().len(), 2);
         drop(db);
         fs::remove_file(path).unwrap();
+        assert!(
+            Capture::prepare(
+                &Profile::Claude.into(),
+                root,
+                &mut self::launch(root),
+                Some((id.clone(), id.clone()))
+            )
+            .is_err()
+        );
         assert_eq!(
             data.join("ryn.db").metadata().unwrap().permissions().mode() & 0o777,
             0o600
@@ -379,6 +506,11 @@ mod tests {
         let chats = db.list().unwrap();
         assert_eq!(chats.len(), 1);
         assert_eq!(chats[0].profile, "Claude");
+        assert_eq!(
+            chats[0].terminal.as_ref().unwrap().agent,
+            capture.profile.agent
+        );
+        assert!(!chats[0].managed);
         assert_eq!(chats[0].title, "What's the plan? 日本語");
         let saved = db.read(&id).unwrap();
         assert_eq!(saved.len(), 2);
@@ -392,7 +524,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let mut launch = launch(root);
-        let mut capture = Capture::prepare(&Profile::Codex.into(), root, &mut launch).unwrap();
+        let mut capture = Capture::prepare(&Profile::Codex.into(), root, &mut launch, None)
+            .unwrap()
+            .unwrap();
         let pid = std::process::id() as i32;
         let history = History::open(&root.join("data")).unwrap();
         let locks = root.join("thread-writer-locks");
@@ -448,7 +582,27 @@ mod tests {
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].text, "hello");
         assert_eq!(messages[1].text, "complete");
+        let mut resumed_launch = self::launch(root);
+        let mut resumed = Capture::prepare(
+            &Profile::Codex.into(),
+            root,
+            &mut resumed_launch,
+            Some((chat.clone(), id.clone())),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(resumed_launch.argv, ["agent", "--no-daemon", "resume", &id]);
+        resumed.sync(&history, pid).unwrap();
+        assert_eq!(history.read(chat).unwrap(), messages);
+        assert_eq!(history.list().unwrap().len(), 1);
         history.delete(chat).unwrap();
+        assert!(
+            history
+                .0
+                .query("SELECT chat FROM terminal_profiles", &[])
+                .unwrap()
+                .is_empty()
+        );
         assert!(history.list().unwrap().is_empty());
         assert!(history.read(chat).unwrap().is_empty());
         assert_eq!(codex_batch(root, &id, -1).unwrap().1, messages);
@@ -459,8 +613,16 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let mut launch = launch(root);
-        assert!(Capture::prepare(&Profile::Shell.into(), root, &mut launch).is_none());
-        assert!(Capture::prepare(&Profile::Custom.into(), root, &mut launch).is_none());
+        assert!(
+            Capture::prepare(&Profile::Shell.into(), root, &mut launch, None)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            Capture::prepare(&Profile::Custom.into(), root, &mut launch, None)
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(launch.argv, ["agent"]);
     }
 }

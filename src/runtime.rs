@@ -1,11 +1,12 @@
 pub mod cli;
 pub mod mcp;
+pub mod models;
 mod native;
 use crate::{
     profile::{Agent, Profile},
     workspace::{Result, Workspace},
 };
-pub use native::{models, probe};
+pub use native::{catalog, probe};
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
 use tokio::sync::oneshot;
@@ -23,6 +24,8 @@ pub struct Turn {
     pub context: String,
     pub command: Option<crate::skills::Request>,
     pub tools: Vec<Value>,
+    /// Token limits the provider reported for this model, if any.
+    pub limits: models::Limits,
     pub events: Events,
 }
 #[derive(Default)]
@@ -35,9 +38,13 @@ pub struct Output {
 pub enum Event {
     Bridge(mcp::Activity),
     Delta(String),
+    /// Reasoning text, kept apart from the answer.
+    Thinking(String),
     Progress(String),
     Call(String, Value, oneshot::Sender<Result<Value>>),
     Approval(String, oneshot::Sender<bool>),
+    /// You approved Claude's plan, so the chat leaves plan mode.
+    PlanApproved,
     Done(Result<Output>),
 }
 #[derive(Clone)]

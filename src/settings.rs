@@ -12,7 +12,7 @@ use crate::{
 use gtk::{
     Box, Button,
     Orientation::{Horizontal, Vertical},
-    Overlay, Window,
+    Overlay,
     glib::{self, clone},
     prelude::*,
 };
@@ -59,7 +59,7 @@ impl Settings {
         title.pack_start(&label("Settings", "settings-title"), true, true, 0);
         let close = tool(Icon::Close, "Close settings");
         title.add(&close);
-        panel.add(&Modal::drag_handle(&title));
+        panel.add(&title);
         let tabs = styled(gtk::Notebook::new(), "settings-tabs");
         tabs.set_show_border(false);
         panel.pack_start(&tab_indicator(&tabs), true, true, 0);
@@ -128,16 +128,16 @@ impl Saved {
     pub fn connect(&self, callback: impl FnOnce() + 'static) {
         self.0.set(Some(std::boxed::Box::new(callback)));
     }
-    pub fn finish(&self, dialog: &Window) {
+    pub fn finish(&self, dialog: &Box) {
         if let Some(callback) = self.0.take() {
             callback();
         }
-        dialog.close();
+        dialog.hide();
     }
 }
 
 pub(crate) struct Editor {
-    pub dialog: Window,
+    pub dialog: Box,
     pub form: Box,
     pub actions: Box,
     pub save: Button,
@@ -145,7 +145,7 @@ pub(crate) struct Editor {
 }
 
 impl Editor {
-    pub fn new(parent: &Window, shape: Icon, title: &str, save_label: &str) -> Self {
+    pub fn new(parent: &impl IsA<gtk::Widget>, shape: Icon, title: &str, save_label: &str) -> Self {
         let panel = crate::dialogs::Panel::new(parent, shape, title, 560);
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.set_policy(gtk::PolicyType::Automatic, gtk::PolicyType::Automatic);
@@ -156,24 +156,17 @@ impl Editor {
         panel.body.pack_start(&scroll, true, true, 0);
         let save = panel.action("start", save_label);
         panel.dismiss("Cancel");
+        let draft = panel.draft;
+        panel
+            .dialog
+            .connect_show(clone!(@weak form => move |_| draft.track(&form)));
         Self {
-            dialog: panel.window,
+            dialog: panel.dialog,
             form,
             actions: panel.actions,
             save,
             saved: Saved::default(),
         }
-    }
-
-    pub fn set_busy(dialog: &Window, busy: bool) {
-        // Disabling the whole window drops GTK’s modal grab when another editor is underneath.
-        if let Some(frame) = dialog.child() {
-            frame.set_sensitive(!busy);
-        }
-        if let Some(bar) = dialog.titlebar() {
-            bar.set_sensitive(!busy);
-        }
-        dialog.set_deletable(!busy);
     }
 
     pub fn remove(&self, title: &str) -> Button {

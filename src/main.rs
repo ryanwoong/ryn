@@ -1,7 +1,9 @@
 mod agents;
 mod archive;
+mod branches;
 mod capture;
 mod chats;
+mod clamp;
 mod credentials;
 mod dialogs;
 mod explorer;
@@ -10,6 +12,7 @@ mod icons;
 mod landing;
 mod memory;
 mod modal;
+mod modes;
 mod picker;
 mod preferences;
 mod profile;
@@ -21,6 +24,7 @@ mod sqlite;
 mod terminal;
 mod theme;
 mod tools;
+mod traces;
 mod transitions;
 mod view;
 mod workspace;
@@ -28,6 +32,7 @@ mod workspace;
 #[cfg(test)]
 mod tests;
 
+use crate::view::Describe;
 use capture::{Capture, Recorder};
 use gtk::{
     Orientation::{Horizontal, Vertical},
@@ -43,7 +48,7 @@ use std::{
 };
 use terminal::Terminal;
 use theme::Theme;
-use view::{View, button, clipped, label, styled, tool};
+use view::{View, clipped, label, styled};
 
 struct Session {
     id: usize,
@@ -64,10 +69,11 @@ struct App {
     config: PathBuf,
     data: PathBuf,
     folder: RefCell<Option<PathBuf>>,
-    project_links: RefCell<Vec<(PathBuf, gtk::Button)>>,
+    project_links: RefCell<Vec<(PathBuf, landing::ProjectLink)>>,
     agents: RefCell<Vec<Agent>>,
     sessions: RefCell<Vec<Session>>,
     chats: RefCell<std::collections::HashMap<String, Rc<chats::Chat>>>,
+    saved_rows: RefCell<std::collections::HashMap<String, gtk::Box>>,
     sequence: Cell<usize>,
 }
 
@@ -113,16 +119,18 @@ impl App {
             project_links: RefCell::new(Vec::new()),
             sessions: RefCell::new(Vec::new()),
             chats: Default::default(),
+            saved_rows: Default::default(),
             sequence: Cell::new(0),
         });
         app.ui.set_theme(app.theme.get());
         Self::connect(&app);
-        app.ui.set_profile(app.agents.borrow().first());
         app.ui.window.show_all();
-        app.refresh_defaults();
         app.ui.landing.reset(true);
         app.refresh_projects();
-        app.show(None);
+        app.load_order();
+        app.load_saved_chats();
+        app.import_traces();
+        app.go_home();
         app
     }
 
@@ -137,10 +145,7 @@ impl App {
                 if app.has_managed_profile() {
                     app.profile_menu(button, None);
                 } else {
-                    app.open_settings(true);
-                    if app.ui.settings.profiles.add.is_sensitive() {
-                        app.edit_agent(None);
-                    }
+                    app.create_profile();
                 }
             }));
         ui.toggle.connect_clicked(clone!(@weak app => move |_| {
@@ -148,57 +153,41 @@ impl App {
             app.ui.sidebar.set_reveal_child(show);
             app.ui.brand.set_reveal_child(show);
         }));
-        ui.history
-            .connect_clicked(clone!(@weak app => move |_| app.show_history()));
-        ui.new_chat
-            .connect_clicked(clone!(@weak app => move |_| app.show(None)));
-        for button in [&ui.go_home, &ui.choose] {
-            button.connect_clicked(clone!(@weak app => move |_| app.go_home()));
-        }
+        ui.archive_button
+            .connect_clicked(clone!(@weak app => move |_| app.show_archive()));
         for button in [&ui.landing.add, &ui.landing.quick_add] {
             button.connect_clicked(clone!(@weak app => move |_| app.choose()));
         }
         let settings = &ui.settings;
         Self::connect_profiles(app);
-        for (button, profiles) in [(&ui.preferences, false), (&ui.profile, true)] {
-            button.set_focus_on_click(false);
-            button.connect_clicked(clone!(@weak app => move |_| app.open_settings(profiles)));
-        }
+        ui.preferences.set_focus_on_click(false);
+        ui.preferences
+            .connect_clicked(clone!(@weak app => move |_| app.open_settings(false)));
         settings
             .close
             .connect_clicked(clone!(@weak app => move |_| app.close_settings()));
-        settings
-            .modal
-            .connect_dismiss(clone!(@weak app => move || app.close_settings()));
-        ui.start.connect_clicked(clone!(@weak app => move |_| {
-            if !app.agents.borrow().is_empty() {
-                match app.default_agent(){
-                    Ok(agent)=>app.launch(agent),
-                    Err(error)=>app.error(&error)
-                }
-            } else {
-                app.open_settings(true);
-                if app.ui.settings.profiles.add.is_sensitive() {
-                    app.edit_agent(None);
-                }
-            }
-        }));
-        ui.start_with.connect_clicked(clone!(@weak app => move |b| {
-            if let Err(e) = app.launch_menu(b) {
-                app.error(&e)
+        settings.modal.connect_dismiss(clone!(@weak app => move || {
+            let settings = &app.ui.settings;
+            if settings.modal.is_open() && settings.profiles.page.is_sensitive()
+                && settings.workspace.draft.can_dismiss(&app.ui.window) {
+                app.close_settings();
             }
         }));
         ui.shell
-            .connect_clicked(clone!(@weak app => move |_| app.launch(Profile::Shell.into())));
+            .connect_clicked(clone!(@weak app => move |_| app.open_shell()));
         ui.window.connect_key_press_event(
             clone!(@weak app => @default-return Propagation::Proceed, move |_, event| {
                 app.key_press(event.keyval(), event.state())
             }),
         );
         ui.window.connect_delete_event(
-            clone!(@weak app => @default-return Propagation::Proceed, move |_,_| {
+            clone!(@weak app => @default-return Propagation::Proceed, move |window,_| {
+                if let Some(dialog) = modal::active_dialog(window) {
+                    modal::dismiss_dialog(&dialog);
+                    return Propagation::Stop;
+                }
                 let running = app.sessions.borrow().iter().any(|s| s.live.get())||app.chats.borrow().values().any(|c|c.busy());
-                if running && !app.confirm("Quit ryn and end all running sessions?","Quit ryn") {
+                if running && !app.confirm("End all running sessions and quit ryn? Saved chats will stay under their projects. Unsent drafts and terminal output will be lost.","Quit ryn") {
                     return Propagation::Stop;
                 }
                 Propagation::Proceed
@@ -211,6 +200,13 @@ impl App {
         key: gdk::keys::Key,
         modifiers: gdk::ModifierType,
     ) -> Propagation {
+        if let Some(dialog) = modal::active_dialog(&self.ui.window) {
+            if key == gdk::keys::constants::Escape {
+                modal::dismiss_dialog(&dialog);
+                return Propagation::Stop;
+            }
+            return Propagation::Proceed;
+        }
         let shortcut = key == gdk::keys::constants::comma
             && modifiers.contains(gdk::ModifierType::CONTROL_MASK);
         if self.ui.settings.modal.is_open() {
@@ -229,10 +225,17 @@ impl App {
         }
         match key {
             gdk::keys::constants::H => self.go_home(),
-            gdk::keys::constants::Y => self.show_history(),
+            gdk::keys::constants::Y => self.show_archive(),
             gdk::keys::constants::O => self.choose(),
-            gdk::keys::constants::N => self.show(None),
-            gdk::keys::constants::T => self.launch(Profile::Shell.into()),
+            gdk::keys::constants::N => {
+                let folder = self.folder.borrow().clone();
+                if let Some(path) = folder.filter(|path| self.registered(path)) {
+                    self.project_menu(&self.ui.project_crumb, &path);
+                } else {
+                    self.go_home();
+                }
+            }
+            gdk::keys::constants::T => self.open_shell(),
             gdk::keys::constants::W => {
                 let id = self
                     .sessions
@@ -242,6 +245,20 @@ impl App {
                     .map(|s| s.id);
                 if let Some(id) = id {
                     self.close(id);
+                } else {
+                    let active = self
+                        .chats
+                        .borrow()
+                        .values()
+                        .find(|c| {
+                            c.folder.is_some()
+                                && self.ui.pages.visible_child().as_ref()
+                                    == Some(c.page.upcast_ref())
+                        })
+                        .cloned();
+                    if let Some(chat) = active {
+                        self.end_chat(&chat);
+                    }
                 }
             }
             _ => return Propagation::Proceed,
@@ -273,7 +290,7 @@ impl App {
         match projects::add(&self.config, folder) {
             Ok(path) => {
                 self.refresh_projects();
-                self.open_project(&path);
+                self.focus_project(&path);
             }
             Err(error) => self.error(&format!("Could not add {} ({error})", folder.display())),
         }
@@ -302,21 +319,59 @@ impl App {
         links.clear();
         let app = self;
         for path in paths {
-            let name = folder_name(&path);
-            let (side, open, remove) = landing.append(&name, &display_path(&path));
-            for button in [&side, &open] {
+            let link = landing.append(&path);
+            for button in [&link.new_chat, &link.home_new_chat] {
                 button.connect_clicked(
-                    clone!(@weak app, @strong path => move |_| app.open_project(&path)),
+                    clone!(@weak app, @strong path => move |button| app.project_menu(button, &path)),
                 );
             }
-            remove.connect_clicked(clone!(@weak app, @strong path => move |_| {
+            let folder = &link.folder;
+            link.home_folder
+                .connect_clicked(clone!(@weak app, @weak folder => move |_| {
+                    if !app.ui.sidebar.reveals_child() {
+                        app.ui.toggle.emit_clicked();
+                    }
+                    folder.emit_clicked();
+                }));
+            for button in [&link.folder, &link.home_folder] {
+                button.connect_button_press_event(
+                    clone!(@weak app, @strong path => @default-return Propagation::Proceed, move |button, event| {
+                        if event.button() == 3 {
+                            app.project_menu(button, &path);
+                            return Propagation::Stop;
+                        }
+                        Propagation::Proceed
+                    }),
+                );
+            }
+            link.remove.connect_clicked(clone!(@weak app, @strong path => move |_| {
                 let message = format!("Remove {} from ryn? Your files and sessions will stay intact.", path.display());
                 if app.confirm(&message, "Remove") {
                     app.remove_project(&path);
                 }
             }));
-            links.push((path, side));
+            links.push((path, link));
         }
+        landing.arrange(&links);
+    }
+
+    /// Loads the saved sidebar order and keeps it saved as rows move.
+    fn load_order(&self) {
+        let lists = match history::History::open(&self.data).and_then(|db| db.order()) {
+            Ok(lists) => lists,
+            Err(error) => {
+                self.error(&format!("Could not read the sidebar order ({error})"));
+                Default::default()
+            }
+        };
+        let data = self.data.clone();
+        self.ui.landing.load_order(lists, move |project, chats| {
+            if let Err(error) = history::History::open(&data)
+                .and_then(|db| db.set_order(&project.to_string_lossy(), chats))
+            {
+                eprintln!("Could not save the sidebar order ({error})");
+            }
+        });
     }
 
     fn registered(&self, folder: &Path) -> bool {
@@ -326,22 +381,28 @@ impl App {
             .any(|(path, _)| path == folder)
     }
 
-    fn open_project(&self, path: &Path) {
-        if !path.is_dir() {
-            self.error(&format!(
-                "Cannot find {}. Check the folder or remove it from Home.",
-                path.display()
-            ));
-            return;
+    fn focus_project(&self, path: &Path) {
+        self.ui.landing.expand(path);
+        if self.ui.landing.page.is_child_visible()
+            && let Some((_, link)) = self.project_links.borrow().iter().find(|(p, _)| p == path)
+        {
+            link.home_new_chat.grab_focus();
         }
-        self.folder.replace(Some(path.to_owned()));
-        transitions::enter(&self.ui.composer);
-        self.show(None);
+    }
+
+    fn create_profile(self: &Rc<Self>) {
+        self.open_settings(true);
+        if self.ui.settings.profiles.add.is_sensitive() {
+            self.edit_agent(None);
+        }
     }
 
     fn go_home(&self) {
         self.folder.replace(None);
-        self.show(None);
+        self.update_navigation(None);
+        self.ui.page_title.set_text("Home");
+        self.ui.pages.set_visible_child(&self.ui.landing.page);
+        self.ui.landing.add.grab_focus();
     }
 
     fn open_settings(self: &Rc<Self>, profiles: bool) {
@@ -363,6 +424,7 @@ impl App {
             return;
         }
         self.ui.settings.modal.close();
+        self.ui.settings.workspace.draft.clear();
         self.ui.settings.profiles.cancel_edit();
         self.ui.settings.profiles.clear_login();
         if self.ui.pages.visible_child().as_ref() == Some(self.ui.main_setup.upcast_ref()) {
@@ -370,19 +432,19 @@ impl App {
         }
     }
 
-    fn show(&self, id: Option<usize>) {
+    fn update_navigation(&self, session: Option<&Session>) {
         let ui = &self.ui;
         let sessions = self.sessions.borrow();
-        ui.sessions_title
-            .set_visible(!sessions.is_empty() || self.has_workers());
         highlight(&ui.orchestrator, false);
+        for row in self.saved_rows.borrow().values() {
+            highlight(row, false);
+        }
         for c in self.chats.borrow().values() {
             highlight(&c.row, false);
         }
         for s in sessions.iter() {
-            highlight(&s.row, Some(s.id) == id);
+            highlight(&s.row, session.is_some_and(|active| active.id == s.id));
         }
-        let session = sessions.iter().find(|s| Some(s.id) == id);
         if let Some(s) = session {
             self.folder.replace(Some(s.folder.clone()));
         } else if self
@@ -393,112 +455,205 @@ impl App {
         {
             self.folder.replace(None);
         }
-        self.refresh_defaults();
         let active = self.folder.borrow();
         let project = active.as_ref().is_some_and(|path| self.registered(path));
-        ui.new_chat.set_visible(project);
         ui.shell.set_visible(project);
         ui.project_crumb.set_visible(active.is_some());
-        highlight(&ui.history, false);
-        highlight(&ui.go_home, active.is_none());
-        for (path, link) in self.project_links.borrow().iter() {
-            highlight(link, active.as_ref() == Some(path));
-        }
+        highlight(&ui.archive_button, false);
         let Some(folder) = active.as_ref() else {
             ui.folder_name.set_text("");
-            ui.path.set_text("");
-            ui.page_title.set_text("Home");
-            ui.pages.set_visible_child(&ui.landing.page);
-            ui.landing.add.grab_focus();
             return;
         };
+        self.ui.landing.expand(folder);
         ui.folder_name.set_text(&folder_name(folder));
-        ui.folder_name
-            .set_tooltip_text(Some(&folder.to_string_lossy()));
-        ui.path.set_text(&display_path(folder));
-        ui.choose.set_tooltip_text(Some(&folder.to_string_lossy()));
-        if let Some(s) = session {
-            ui.pages.set_visible_child(&s.page);
-            ui.page_title.set_text(&s.title);
-            s.terminal.widget().grab_focus();
-        } else {
-            ui.pages.set_visible_child(&ui.composer);
-            ui.page_title.set_text("New chat");
-            ui.start.grab_focus();
+        ui.folder_name.describe(Some(&folder.to_string_lossy()));
+    }
+
+    fn show_session(&self, id: usize) {
+        let sessions = self.sessions.borrow();
+        let Some(session) = sessions.iter().find(|s| s.id == id) else {
+            return;
+        };
+        self.update_navigation(Some(session));
+        self.ui.pages.set_visible_child(&session.page);
+        self.ui.page_title.set_text(&session.title);
+        session.terminal.widget().grab_focus();
+    }
+
+    fn rename_terminal(&self, id: usize, title: &str) -> Result<(), String> {
+        let mut sessions = self.sessions.borrow_mut();
+        let session = sessions
+            .iter_mut()
+            .find(|s| s.id == id)
+            .ok_or("Session closed.")?;
+        if let Some(recorder) = &session.recorder {
+            recorder.rename(&history::History::open(&self.data)?, title)?;
+        }
+        session.title = title.into();
+        if self.ui.pages.visible_child().as_ref() == Some(session.page.upcast_ref()) {
+            self.ui.page_title.set_text(title);
+        }
+        Ok(())
+    }
+
+    fn archive_terminal(self: &Rc<Self>, id: usize, title: &str) {
+        if dialogs::archive_chat(
+            &self.ui.window,
+            &format!(
+                "End {title} and archive its saved messages? Unsaved terminal output will be lost."
+            ),
+        ) {
+            self.remove_session(id, true);
         }
     }
 
-    fn close(&self, id: usize) {
-        let running = self
+    fn close(self: &Rc<Self>, id: usize) {
+        let prompt = self
             .sessions
             .borrow()
             .iter()
-            .any(|s| s.id == id && s.live.get());
-        if running && !self.confirm("End this running session?", "End session") {
+            .find(|s| s.id == id && s.live.get())
+            .map(|s| {
+                let detail = if s.recorder.is_some() {
+                    "Saved messages will stay under the project."
+                } else {
+                    "Terminal output will be lost."
+                };
+                format!("Stop {} in {}?\n{detail}", s.title, folder_name(&s.folder))
+            });
+        if let Some(message) = prompt
+            && !self.confirm(&message, "End session")
+        {
             return;
         }
+        self.remove_session(id, false);
+    }
+
+    fn remove_session(self: &Rc<Self>, id: usize, archive: bool) {
         let mut sessions = self.sessions.borrow_mut();
         let Some(index) = sessions.iter().position(|s| s.id == id) else {
             return;
         };
         let session = sessions.remove(index);
         let active = self.ui.pages.visible_child().as_ref() == Some(session.page.upcast_ref());
-        self.ui.sessions.remove(&session.row);
+        self.ui
+            .landing
+            .remove_session(&session.folder, &session.row, &self.project_links.borrow());
         self.ui.pages.remove(&session.page);
         let next = sessions
             .get(index)
             .or_else(|| sessions.last())
             .map(|s| s.id);
         drop(sessions);
-        if active {
-            self.show(next);
-        } else {
-            self.ui
-                .sessions_title
-                .set_visible(!self.sessions.borrow().is_empty() || self.has_workers());
+        let recording = session.recorder.as_ref().map(|r| r.id.clone());
+        drop(session);
+        if let Some(chat) = recording {
+            if archive
+                && let Err(e) = history::History::open(&self.data).and_then(|db| {
+                    if !db.recent(&chat, i64::MAX, 1)?.is_empty() {
+                        db.set_archived(&chat, true)?;
+                    }
+                    Ok(())
+                })
+            {
+                self.error(&format!("Could not archive chat ({e})"));
+            }
+            self.load_saved_chats();
+        }
+        if self.ui.pages.visible_child().as_ref() == Some(self.ui.archive.upcast_ref()) {
+            self.show_archive();
+        } else if active {
+            if let Some(next) = next {
+                self.show_session(next);
+            } else {
+                self.go_home();
+            }
         }
     }
 
-    fn launch_menu(self: &Rc<Self>, b: &gtk::Button) -> workspace::Result<()> {
-        let w = workspace::Workspace::load(&self.config)?;
-        let folder = self
-            .folder
-            .borrow()
-            .clone()
-            .ok_or("Open a project first.")?;
-        let menu = dialogs::Choices::new(b);
+    fn project_menu(self: &Rc<Self>, anchor: &impl IsA<gtk::Widget>, path: &Path) {
+        let w = match workspace::Workspace::load(&self.config) {
+            Ok(w) => w,
+            Err(e) => return self.error(&e),
+        };
+        let menu = dialogs::Choices::new(anchor);
         let agents = self.agents.borrow();
         let app = self;
-        for agent in agents.iter() {
-            let Ok(selected) = w.resolve(&agents, Some(&folder), &agent.id, "") else {
-                continue;
-            };
-            let item = menu.add(icons::Icon::Agents, &format!("Start with {}", agent.name));
-            item.connect_clicked(clone!(@weak app=>move |_|app.launch(selected.clone())));
+        let folder = path.to_path_buf();
+        menu.add(icons::Icon::Shell, "Open terminal")
+            .connect_clicked(clone!(@weak app, @strong folder => move |_| {
+                app.launch(&folder, Profile::Shell.into());
+            }));
+        let add_chat = |agent: Agent, title: &str| {
+            let item = menu.option(icons::agent(agent.kind, 16), title, false);
+            item.connect_clicked(clone!(@weak app, @strong folder => move |_| {
+                app.launch(&folder, agent.clone());
+            }));
+        };
+        if let Ok(default) = w.resolve(&agents, Some(path), "", "")
+            && agents
+                .iter()
+                .any(|agent| agent.id == default.id && agent.options.model != default.options.model)
+        {
+            let title = format!(
+                "Project default · {} ({})",
+                default.name, default.options.model
+            );
+            add_chat(default, &title);
         }
-        let project = menu.add(icons::Icon::Settings, "Project defaults…");
-        project.connect_clicked(clone!(@weak app => move |_| {
-            app.open_workspace_settings(preferences::Section::Projects, &folder.to_string_lossy());
-        }));
+        for agent in agents.iter() {
+            if let Ok(selected) = w.resolve(&agents, Some(path), &agent.id, "") {
+                add_chat(selected, &agent.name);
+            }
+        }
+        if agents.is_empty() {
+            menu.add(icons::Icon::Plus, "Add profile…")
+                .connect_clicked(clone!(@weak app => move |_| app.create_profile()));
+        }
+        menu.add(icons::Icon::Settings, "Project defaults…")
+            .connect_clicked(clone!(@weak app => move |_| {
+                app.open_workspace_settings(preferences::Section::Projects, &folder.to_string_lossy());
+            }));
         menu.open();
-        Ok(())
     }
 
-    fn launch(self: &Rc<Self>, profile: Agent) {
+    fn open_shell(self: &Rc<Self>) {
         let folder = self.folder.borrow().clone();
-        let Some(folder) = folder.filter(|path| self.registered(path)) else {
-            self.go_home();
+        if let Some(path) = folder {
+            self.launch(&path, Profile::Shell.into());
+        }
+    }
+
+    fn launch(self: &Rc<Self>, path: &Path, profile: Agent) {
+        if !self.registered(path) {
             return;
-        };
+        }
+        if !path.is_dir() {
+            self.error(&format!(
+                "Cannot find {}. Check the folder or remove it from Home.",
+                path.display()
+            ));
+            return;
+        }
         if profile.kind == Profile::Native
             || (profile.options.managed && matches!(profile.kind, Profile::Claude | Profile::Codex))
         {
-            match self.managed(&workspace::uuid(), Some(folder), profile, false) {
+            match self.managed(&workspace::uuid(), Some(path.to_owned()), profile, false) {
                 Ok(chat) => self.focus_chat(&chat),
                 Err(e) => self.error(&e),
             }
             return;
         }
+        self.launch_terminal(profile, path.to_owned(), None);
+    }
+
+    fn launch_terminal(
+        self: &Rc<Self>,
+        profile: Agent,
+        folder: PathBuf,
+        resume: Option<(String, String)>,
+    ) {
+        let restoring = resume.as_ref().map(|(id, _)| id.clone());
         let instructions = if matches!(profile.kind, Profile::Claude | Profile::Codex) {
             match workspace::Workspace::load(&self.config) {
                 Ok(w) => w.instructions(&profile, Some(&folder)),
@@ -507,79 +662,104 @@ impl App {
         } else {
             String::new()
         };
-        if !self.ui.start.is_sensitive() {
-            return;
-        }
-        self.ui.start_with.set_sensitive(false);
-        self.ui.start.set_sensitive(false);
-        self.ui.shell.set_sensitive(false);
+        self.folder.replace(Some(folder.clone()));
+        self.update_navigation(None);
         let loading = transitions::busy("Launching…");
-        self.ui.composer.add(&loading);
+        self.ui.pages.add(&loading);
         loading.show_all();
+        self.ui.page_title.set_text(&profile.name);
+        self.ui.pages.set_visible_child(&loading);
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
             let result = gtk::gio::spawn_blocking(move || {
-                let launch = profile.prepare(&folder).map(|mut launch| {
-                    runtime::cli::terminal(
-                        &mut launch,
-                        profile.kind,
-                        &profile.options.model,
-                        &instructions,
-                    );
-                    launch
+                let launch = profile.prepare(&folder).and_then(|mut launch| {
+                    runtime::cli::terminal(&mut launch, &profile, &instructions);
+                    let capture = Capture::prepare(&profile, &folder, &mut launch, resume)?;
+                    Ok((launch, capture))
                 });
                 (profile, folder, launch)
             })
             .await;
             let Some(app) = weak.upgrade() else { return };
-            app.ui.composer.remove(&loading);
-            app.ui.start_with.set_sensitive(true);
-            app.ui.start.set_sensitive(true);
-            app.ui.shell.set_sensitive(true);
-            match result {
-                Ok((profile, folder, Ok(launch)))
-                    if app.folder.borrow().as_ref() == Some(&folder) && app.registered(&folder) =>
-                {
-                    app.open_session(profile, folder, launch)
+            if app.ui.pages.visible_child().as_ref() == Some(loading.upcast_ref()) {
+                match result {
+                    Ok((profile, folder, Ok((launch, capture)))) if app.registered(&folder) => {
+                        if let Some(id) = restoring {
+                            if let Err(e) = history::History::open(&app.data)
+                                .and_then(|db| db.set_archived(&id, false))
+                            {
+                                app.go_home();
+                                app.ui.pages.remove(&loading);
+                                return app.error(&e);
+                            }
+                            app.remove_saved_row(&id, &folder);
+                        }
+                        app.open_session(profile, folder, launch, capture)
+                    }
+                    Ok((_, _, Err(error))) => {
+                        if let Some(id) = restoring {
+                            if app.saved_rows.borrow().contains_key(&id) {
+                                app.go_home();
+                            } else {
+                                app.show_archive();
+                            }
+                            dialogs::restore_error(&app.ui.window, &error);
+                        } else {
+                            app.go_home();
+                            app.error(&error);
+                        }
+                    }
+                    Err(_) => {
+                        app.go_home();
+                        app.error("Could not prepare the session.");
+                    }
+                    _ => app.go_home(),
                 }
-                Ok((_, _, Err(error))) => app.error(&error),
-                Err(_) => app.error("Could not prepare the session."),
-                _ => (),
             }
+            app.ui.pages.remove(&loading);
         });
     }
 
-    fn open_session(self: &Rc<Self>, profile: Agent, folder: PathBuf, mut launch: Launch) {
+    fn open_session(
+        self: &Rc<Self>,
+        profile: Agent,
+        folder: PathBuf,
+        launch: Launch,
+        capture: Option<Capture>,
+    ) {
         let id = self.sequence.get() + 1;
         self.sequence.set(id);
-        let title = format!("{} #{}", profile.name, id);
-        let row = styled(gtk::Box::new(Horizontal, 0), "session");
-        let content = gtk::Box::new(Horizontal, 10);
-        content.add(&icons::agent(profile.kind, 21));
-        let text = gtk::Box::new(Vertical, 3);
-        text.add(&clipped(&title, "session-name"));
-        text.add(&clipped(&folder_name(&folder), "detail"));
-        content.pack_start(&text, true, true, 0);
+        let mut title = format!("{} #{}", profile.name, id);
         let dot = label("●", "live");
         let pending = transitions::busy("");
-        content.add(&pending);
-        content.add(&dot);
-        let open = button("open", &content);
-        open.set_tooltip_text(Some(&folder.to_string_lossy()));
-        let close = tool(icons::Icon::Close, "Close session");
-        row.pack_start(&open, true, true, 0);
-        row.add(&close);
-        self.ui.sessions.add(&row);
+        let state = gtk::Box::new(Horizontal, 0);
+        state.add(&pending);
+        state.add(&dot);
+        let (row, open, caption) = view::session_row(profile.kind, &title, &state);
         let app = self;
-        open.connect_clicked(clone!(@weak app => move |_|app.show(Some(id))));
-        close.connect_clicked(clone!(@weak app => move |_|app.close(id)));
+        open.connect_clicked(clone!(@weak app => move |_|app.show_session(id)));
+        let recorded = capture.is_some();
+        dialogs::session_menu(
+            &open,
+            &caption,
+            recorded,
+            clone!(@weak app => @default-return Err("Session closed.".into()), move |name| app.rename_terminal(id, name)),
+            clone!(@weak app, @weak caption => move || {
+                if recorded {
+                    app.archive_terminal(id, &caption.text());
+                } else {
+                    app.close(id);
+                }
+            }),
+            self.ui.landing.reorder(&row),
+        );
         let page = styled(gtk::Box::new(Vertical, 8), "page");
         let terminal = Terminal::new(self.theme.get());
         let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
         scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
         scroll.add(terminal.widget());
         page.pack_start(&scroll, true, true, 0);
-        let recorder = Capture::prepare(&profile, &folder, &mut launch).map(|source| {
+        let recorder = capture.map(|source| {
             let (recorder, updates) = Recorder::start(source, self.data.clone());
             let state = clipped("Waiting for messages", "ended");
             page.add(&state);
@@ -588,7 +768,7 @@ impl App {
                     match updates.try_recv() {
                         Ok(text) => {
                             state.set_text(&text);
-                            state.set_tooltip_text(Some(&text));
+                            state.describe(Some(&text));
                         },
                         Err(std::sync::mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => return glib::ControlFlow::Break,
@@ -597,12 +777,22 @@ impl App {
             }));
             recorder
         });
+        if let Some(recorder) = &recorder
+            && let Ok(Some(name)) =
+                history::History::open(&self.data).and_then(|db| db.title(&recorder.id))
+        {
+            title = name;
+            caption.set_text(&title);
+        }
+        let key = recorder.as_ref().map(|r| r.id.clone());
+        self.ui
+            .landing
+            .add_session(&folder, &row, key.as_deref(), true);
         let status = clipped("", "ended");
         status.set_no_show_all(true);
         page.add(&status);
         self.ui.pages.add(&page);
         page.show_all();
-        row.show_all();
         dot.hide();
         transitions::enter(&row);
         let started = dot.clone();
@@ -631,7 +821,7 @@ impl App {
                 dot.style_context().remove_class("live");
                 dot.style_context().add_class("inactive");
                 status.set_text(&message);
-                status.set_tooltip_text(Some(&message));
+                status.describe(Some(&message));
                 status.show();
             },
         );
@@ -645,7 +835,7 @@ impl App {
             live,
             recorder,
         });
-        self.show(Some(id));
+        self.show_session(id);
     }
 }
 
@@ -665,13 +855,17 @@ fn main() {
         eprintln!("ryn requires a graphical desktop session.");
         std::process::exit(1);
     }
+    // Chat text is selectable; keyboard focus shouldn't select a whole message.
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_label_select_on_focus(false);
+    }
     let app = App::new(
         glib::user_config_dir().join("ryn"),
         glib::user_data_dir().join("ryn"),
     );
     if let Some(folder) = std::env::args_os().nth(1).map(PathBuf::from) {
         match folder.canonicalize() {
-            Ok(path) if app.registered(&path) => app.open_project(&path),
+            Ok(path) if app.registered(&path) => app.focus_project(&path),
             Ok(path) if path.is_dir() => {
                 if dialogs::add_project(&app.ui.window, &path) {
                     app.add_project(&path);

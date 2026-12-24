@@ -6,15 +6,29 @@ use crate::{
 use serde_json::{Value, json};
 
 pub fn install(db: &Connection) -> Result<()> {
-    if !db
-        .query("SELECT 1 FROM sqlite_schema WHERE name='ryn_runs'", &[])?
-        .is_empty()
-    {
+    let has = |column: &str| {
+        db.query(
+            "SELECT 1 FROM pragma_table_info('ryn_runs') WHERE name=?",
+            &[column],
+        )
+        .map(|rows| !rows.is_empty())
+    };
+    if has("mode")? {
         return Ok(());
     }
     db.query("BEGIN IMMEDIATE", &[])?;
+    if !db.query("PRAGMA table_info(ryn_runs)", &[])?.is_empty() {
+        for column in ["effort", "mode"] {
+            if !has(column)? {
+                db.query(
+                    &format!("ALTER TABLE ryn_runs ADD COLUMN {column} TEXT"),
+                    &[],
+                )?;
+            }
+        }
+    }
     for sql in [
-        "CREATE TABLE IF NOT EXISTS ryn_runs(chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE, agent TEXT, model TEXT, remote TEXT, delegated INTEGER, state TEXT)",
+        "CREATE TABLE IF NOT EXISTS ryn_runs(chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE, agent TEXT, model TEXT, remote TEXT, delegated INTEGER, state TEXT, effort TEXT, mode TEXT)",
         "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, scope TEXT NOT NULL, body TEXT NOT NULL, pinned INTEGER DEFAULT 0, enabled INTEGER DEFAULT 1, source TEXT, origin TEXT, boundary INTEGER, UNIQUE(source,boundary))",
         "CREATE INDEX IF NOT EXISTS notes_scope ON notes(scope,pinned)",
         "CREATE TABLE IF NOT EXISTS run_usage(chat TEXT REFERENCES chats(id) ON DELETE CASCADE, profile TEXT, model TEXT, tokens INTEGER, turns INTEGER, PRIMARY KEY(chat,profile,model))",
@@ -28,6 +42,18 @@ pub fn install(db: &Connection) -> Result<()> {
 pub fn clip(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
+pub struct Binding {
+    pub agent: String,
+    pub model: String,
+    pub effort: Option<String>,
+    /// The chat's approval mode, once one was saved.
+    pub mode: Option<String>,
+    pub remote: String,
+    pub delegated: bool,
+    pub archived: bool,
+    pub project: std::path::PathBuf,
+}
+
 impl History {
     pub fn recent(&self, id: &str, before: i64, limit: usize) -> Result<Vec<Message>> {
         let rows=self.0.query("SELECT position,role,body FROM messages WHERE chat_id=? AND position<? ORDER BY position DESC LIMIT ?",&[id,&before.to_string(),&limit.to_string()])?;
@@ -41,12 +67,14 @@ impl History {
             })
             .collect())
     }
-    pub fn context(&self, id: &str, budget: usize) -> Result<Vec<Value>> {
+    /// Recent messages before `before`, newest first until `budget` runs out,
+    /// returned oldest first.
+    pub fn context(&self, id: &str, budget: usize, before: i64) -> Result<Vec<Value>> {
         let mut remaining = budget;
         let mut out = Vec::new();
         let rows=self.0.query(
-            "SELECT role,substr(body,1,?2) FROM messages WHERE chat_id=?1 ORDER BY position DESC LIMIT 64",
-            &[id,&budget.to_string()])?;
+            "SELECT role,substr(body,1,?2) FROM messages WHERE chat_id=?1 AND position<?3 ORDER BY position DESC LIMIT 64",
+            &[id,&budget.to_string(),&before.to_string()])?;
         for row in rows {
             let text = clip(&row[1], remaining);
             remaining = remaining.saturating_sub(text.chars().count() + 16);
@@ -177,11 +205,51 @@ impl History {
         )?;
         Ok(())
     }
-    pub fn binding(&self, id: &str) -> Result<Option<Vec<String>>> {
-        Ok(self.0.query("SELECT agent,model,remote,delegated,state,project_path FROM ryn_runs JOIN chats ON chat=id WHERE chat=?",&[id])?.pop())
+    pub fn binding(&self, id: &str) -> Result<Option<Binding>> {
+        let rows = self.0.query(
+            "SELECT agent, model, effort, effort IS NOT NULL, remote, delegated, project_path,
+             EXISTS(SELECT 1 FROM archived_chats WHERE chat=chats.id), mode, mode IS NOT NULL
+             FROM ryn_runs JOIN chats ON chat=id WHERE chat=?",
+            &[id],
+        )?;
+        Ok(rows.first().map(|row| Binding {
+            agent: row[0].clone(),
+            model: row[1].clone(),
+            effort: (row[3] == "1").then(|| row[2].clone()),
+            remote: row[4].clone(),
+            delegated: row[5] == "1",
+            project: (&row[6]).into(),
+            archived: row[7] == "1",
+            mode: (row[9] == "1").then(|| row[8].clone()),
+        }))
     }
+
+    /// Saves a chat's profile, model, effort and approval mode. A new profile
+    /// or model starts a new CLI session; a new effort or mode keeps it.
+    pub fn select_model(
+        &self,
+        chat: &str,
+        agent: &str,
+        model: &str,
+        effort: &str,
+        mode: &str,
+    ) -> Result<()> {
+        self.0.query(
+            "UPDATE ryn_runs SET agent=?1, model=?2, effort=?3, mode=?5,
+             remote=CASE WHEN agent=?1 AND model=?2 THEN remote ELSE '' END WHERE chat=?4",
+            &[agent, model, effort, chat, mode],
+        )?;
+        Ok(())
+    }
+
+    pub fn select_mode(&self, chat: &str, mode: &str) -> Result<()> {
+        self.0
+            .query("UPDATE ryn_runs SET mode=? WHERE chat=?", &[mode, chat])?;
+        Ok(())
+    }
+
     pub fn tasks(&self) -> Result<Vec<Vec<String>>> {
-        self.0.query("SELECT chat,project_path,profile,state,substr((SELECT body FROM messages WHERE chat_id=chat ORDER BY position LIMIT 1),1,140) FROM ryn_runs JOIN chats ON chat=id WHERE delegated=1 AND chat!=? ORDER BY updated_at DESC LIMIT 40",&[MAIN])
+        self.0.query("SELECT chat,project_path,profile,state,coalesce((SELECT title FROM chat_titles WHERE chat=chats.id), substr((SELECT body FROM messages WHERE chat_id=chat ORDER BY position LIMIT 1),1,140)) FROM ryn_runs JOIN chats ON chat=id WHERE delegated=1 AND chat!=? AND chat NOT IN (SELECT chat FROM archived_chats) ORDER BY updated_at DESC LIMIT 40",&[MAIN])
     }
 }
 
@@ -189,6 +257,35 @@ impl History {
 mod tests {
     use super::*;
     use crate::history::Chat;
+    #[test]
+    fn existing_runs_keep_their_session_until_the_profile_or_model_changes() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = History::open(temp.path()).unwrap();
+        db.0.query("DROP TABLE ryn_runs", &[]).unwrap();
+        db.0.query("CREATE TABLE ryn_runs(chat TEXT PRIMARY KEY, agent TEXT, model TEXT, remote TEXT, delegated INTEGER, state TEXT)", &[]).unwrap();
+        db.0.query("INSERT INTO chats(id,project_path,profile,provider_session_id) VALUES('c','/tmp','p','session')", &[]).unwrap();
+        db.0.query(
+            "INSERT INTO ryn_runs VALUES('c','p','a','session',1,'Completed')",
+            &[],
+        )
+        .unwrap();
+        drop(db);
+        let db = History::open(temp.path()).unwrap();
+        let binding = || db.binding("c").unwrap().unwrap();
+        assert_eq!(binding().effort, None);
+        assert_eq!(binding().mode, None);
+        db.select_model("c", "p", "a", "high", "plan").unwrap();
+        assert_eq!(binding().remote, "session");
+        assert_eq!(binding().effort.as_deref(), Some("high"));
+        assert_eq!(binding().mode.as_deref(), Some("plan"));
+        db.select_mode("c", "acceptEdits").unwrap();
+        assert_eq!(binding().remote, "session");
+        assert_eq!(binding().mode.as_deref(), Some("acceptEdits"));
+        db.select_model("c", "p", "b", "", "").unwrap();
+        assert_eq!(binding().remote, "");
+        assert_eq!(binding().effort.as_deref(), Some(""));
+        assert!(binding().delegated);
+    }
     #[test]
     fn context_and_index_respect_scope_edits_and_deletion() {
         let temp = tempfile::tempdir().unwrap();
@@ -208,7 +305,7 @@ mod tests {
             .collect::<Vec<_>>();
         db.store(&chat, &messages).unwrap();
         assert_eq!(db.recent("id", 51, 20).unwrap()[0].position, 31);
-        let short = db.context("id", 80).unwrap();
+        let short = db.context("id", 80, i64::MAX).unwrap();
         assert!(
             short.len() < 4
                 && short.last().unwrap()["content"]

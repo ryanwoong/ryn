@@ -94,7 +94,7 @@ fn parse(path: &Path, default_name: &str, source: &str) -> Option<Skill> {
     })
 }
 
-fn scan(out: &mut Vec<Skill>, dir: &Path, source: &str, legacy: bool, depth: u8) {
+fn scan(out: &mut Vec<Skill>, dir: &Path, source: &str, depth: u8) {
     if depth == 0 || out.len() >= 1000 || !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return;
     }
@@ -112,65 +112,43 @@ fn scan(out: &mut Vec<Skill>, dir: &Path, source: &str, legacy: bool, depth: u8)
         if file.starts_with('.') {
             continue;
         }
-        if entry.file_type().is_ok_and(|t| t.is_dir()) {
-            if !legacy && path.join("SKILL.md").is_file() {
-                if let Some(item) = parse(&path.join("SKILL.md"), file, source) {
-                    out.push(item);
-                }
-            } else {
-                scan(out, &path, source, legacy, depth - 1);
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        if path.join("SKILL.md").is_file() {
+            if let Some(item) = parse(&path.join("SKILL.md"), file, source) {
+                out.push(item);
             }
-        } else if legacy
-            && let Some(name) = file.strip_suffix(".md")
-            && let Some(item) = parse(&path, name, source)
-        {
-            out.push(item);
+        } else {
+            scan(out, &path, source, depth - 1);
         }
     }
 }
 
-pub fn roots(
-    kind: Profile,
-    config: &Path,
-    project: Option<&Path>,
-) -> Vec<(PathBuf, &'static str, bool)> {
-    let mut roots = vec![(config.join("skills"), "Ryn", false)];
-    let home = gtk::glib::home_dir();
-    let mut add = |base: &Path, claude: PathBuf, codex: PathBuf| {
-        if kind != Profile::Codex {
-            roots.push((base.join(".agents/skills"), "Shared", false));
-            roots.push((codex.join("skills"), "Codex", false));
-        }
-        if kind != Profile::Claude {
-            roots.push((claude.join("skills"), "Claude", false));
-            roots.push((claude.join("commands"), "Claude", true));
-        }
-    };
-    let global = |key: &str, default: &str| {
-        std::env::var_os(key)
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| home.join(default))
-    };
-    add(
-        &home,
-        global("CLAUDE_CONFIG_DIR", ".claude"),
-        global("CODEX_HOME", ".codex"),
-    );
-    if let Some(dir) = project {
-        add(dir, dir.join(".claude"), dir.join(".codex"));
-        roots.push((dir.join(".ryn/skills"), "Ryn", false));
+/// Claude Code and Codex list their own skills, so their chats show only
+/// what the CLI reports. Ryn's skill folders belong to Ryn Native.
+fn own(kind: Profile) -> bool {
+    !matches!(kind, Profile::Claude | Profile::Codex)
+}
+
+pub fn roots(kind: Profile, config: &Path, project: Option<&Path>) -> Vec<PathBuf> {
+    if !own(kind) {
+        return vec![];
     }
+    let mut roots = vec![config.join("skills")];
+    roots.extend(project.map(|dir| dir.join(".ryn/skills")));
     roots
 }
 
 pub fn collect(kind: Profile, config: &Path, project: Option<&Path>, w: &Workspace) -> Vec<Skill> {
     let mut out = vec![];
-    for (root, source, legacy) in roots(kind, config, project) {
-        scan(&mut out, &root, source, legacy, 4);
+    for root in roots(kind, config, project) {
+        scan(&mut out, &root, "Ryn", 4);
     }
-    for root in &w.skill_dirs {
-        scan(&mut out, root, "Custom", false, 4);
+    if own(kind) {
+        for root in &w.skill_dirs {
+            scan(&mut out, root, "Custom", 4);
+        }
     }
     out
 }
@@ -202,7 +180,7 @@ mod tests {
     #[test]
     fn project_and_custom_skills_preserve_selection_and_permissions() {
         let d = tempfile::tempdir().unwrap();
-        let root = d.path().join(".claude/skills");
+        let root = d.path().join(".ryn/skills");
         let extra = d.path().join("custom");
         let mut w = Workspace {
             skill_dirs: vec![extra.clone()],
@@ -223,8 +201,9 @@ mod tests {
                 .filter(|s| s.name == "ryn-test-demo")
                 .collect::<Vec<_>>()
         };
-        assert_eq!(find(Profile::Claude).len(), 1);
-        assert_eq!(find(Profile::Codex).len(), 2);
+        // Claude and Codex chats list only what their own CLI reports.
+        assert!(find(Profile::Claude).is_empty());
+        assert!(find(Profile::Codex).is_empty());
         let items = find(Profile::Native);
         assert_eq!(items.len(), 2);
         let selected = &items[0];
@@ -245,12 +224,17 @@ mod tests {
     #[test]
     fn scan_skips_links_and_large_files() {
         let d = tempfile::tempdir().unwrap();
-        let path = d.path().join("sample.md");
+        let skill = |name: &str| {
+            let dir = d.path().join(name);
+            fs::create_dir(&dir).unwrap();
+            dir.join("SKILL.md")
+        };
+        let path = skill("sample");
         fs::write(&path, "plain").unwrap();
-        std::os::unix::fs::symlink(&path, d.path().join("link.md")).unwrap();
-        fs::write(d.path().join("huge.md"), vec![b'a'; LIMIT as usize + 1]).unwrap();
+        std::os::unix::fs::symlink(&path, skill("link")).unwrap();
+        fs::write(skill("huge"), vec![b'a'; LIMIT as usize + 1]).unwrap();
         let mut out = vec![];
-        scan(&mut out, d.path(), "Test", true, 2);
+        scan(&mut out, d.path(), "Test", 2);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].name, "sample");
     }

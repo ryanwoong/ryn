@@ -9,9 +9,11 @@ pub enum Icon {
     Alert,
     File,
     Up,
+    Down,
     Moon,
     Settings,
     Chevron,
+    ChevronLeft,
     ChevronRight,
     Sun,
     Folder,
@@ -22,20 +24,30 @@ pub enum Icon {
     Shell,
     Panel,
     Arrow,
+    Back,
     Send,
     Stop,
     Tasks,
     Activity,
     Home,
     History,
+    Archive,
     Database,
     Agents,
     Refresh,
     Edit,
+    Copy,
+    Check,
     Search,
     Welcome,
     Claude,
     Codex,
+    Shield,
+    Plan,
+    Sparkle,
+    Lock,
+    Bolt,
+    Eye,
 }
 use Icon::*;
 
@@ -97,6 +109,11 @@ fn paint(shape: Icon, c: &Context, size: i32) {
             c.line_to(19., 11.);
             line(12., 4., 12., 20.);
         }
+        Down => {
+            line(5., 13., 12., 20.);
+            c.line_to(19., 13.);
+            line(12., 20., 12., 4.);
+        }
         Settings => {
             c.translate(12., 12.);
             c.arc(0., 0., 3.3, 0., 2. * PI);
@@ -110,10 +127,13 @@ fn paint(shape: Icon, c: &Context, size: i32) {
             }
             c.close_path();
         }
-        Chevron | ChevronRight => {
+        Chevron | ChevronLeft | ChevronRight => {
             if matches!(shape, ChevronRight) {
                 c.translate(0., 24.);
                 c.rotate(-PI / 2.);
+            } else if matches!(shape, ChevronLeft) {
+                c.translate(24., 0.);
+                c.rotate(PI / 2.);
             }
             line(6., 9., 12., 15.);
             c.line_to(18., 9.);
@@ -218,7 +238,11 @@ fn paint(shape: Icon, c: &Context, size: i32) {
                 line(13., y, 21., y);
             }
         }
-        Arrow => {
+        Arrow | Back => {
+            if matches!(shape, Back) {
+                c.translate(24., 0.);
+                c.scale(-1., 1.);
+            }
             line(4., 12., 20., 12.);
             line(14., 6., 20., 12.);
             c.line_to(14., 18.);
@@ -260,6 +284,35 @@ fn paint(shape: Icon, c: &Context, size: i32) {
             c.close_path();
             line(14., 6., 18., 10.);
         }
+        Copy => {
+            // The sheet in front, then the edge of the one behind it.
+            for (x, y, end) in [
+                (19., 9., 0.),
+                (19., 19., PI / 2.),
+                (9., 19., PI),
+                (9., 9., 1.5 * PI),
+            ] {
+                c.arc(x, y, 2., end - PI / 2., end);
+            }
+            c.close_path();
+            c.new_sub_path();
+            c.arc(5., 13., 2., PI / 2., PI);
+            c.line_to(3., 5.);
+            c.arc(5., 5., 2., PI, 1.5 * PI);
+            c.line_to(13., 3.);
+            c.arc(13., 5., 2., 1.5 * PI, 2. * PI);
+        }
+        Check => {
+            line(5., 12.5, 10., 17.5);
+            c.line_to(19., 7.);
+        }
+        Archive => {
+            c.rectangle(3., 4., 18., 4.);
+            line(5., 8., 5., 20.);
+            c.line_to(19., 20.);
+            c.line_to(19., 8.);
+            line(10., 12., 14., 12.);
+        }
         History => {
             c.arc(12., 12., 9., -2.65, 2.65);
             line(3.5, 3., 3.5, 8.);
@@ -277,6 +330,58 @@ fn paint(shape: Icon, c: &Context, size: i32) {
             c.line_to(9., 20.);
             c.line_to(3., 20.);
             c.close_path();
+        }
+        Shield => {
+            c.move_to(12., 3.);
+            c.line_to(19., 6.);
+            c.line_to(19., 11.);
+            c.curve_to(19., 16., 16., 19.5, 12., 21.);
+            c.curve_to(8., 19.5, 5., 16., 5., 11.);
+            c.line_to(5., 6.);
+            c.close_path();
+        }
+        Plan => {
+            c.rectangle(5., 5., 14., 16.);
+            c.rectangle(9., 3., 6., 4.);
+            line(8.5, 11.5, 15.5, 11.5);
+            line(8.5, 15.5, 13., 15.5);
+        }
+        Sparkle => {
+            c.move_to(11., 3.);
+            c.curve_to(11.8, 8.2, 13.8, 10.2, 19., 11.);
+            c.curve_to(13.8, 11.8, 11.8, 13.8, 11., 19.);
+            c.curve_to(10.2, 13.8, 8.2, 11.8, 3., 11.);
+            c.curve_to(8.2, 10.2, 10.2, 8.2, 11., 3.);
+            c.close_path();
+            line(19., 16., 19., 21.);
+            line(16.5, 18.5, 21.5, 18.5);
+        }
+        Lock => {
+            c.rectangle(5., 11., 14., 10.);
+            c.move_to(8., 11.);
+            c.line_to(8., 7.);
+            c.arc(12., 7., 4., PI, 2. * PI);
+            c.line_to(16., 11.);
+            line(12., 15., 12., 17.);
+        }
+        Bolt => {
+            c.move_to(13., 2.);
+            c.line_to(5., 13.5);
+            c.line_to(11.5, 13.5);
+            c.line_to(10.5, 22.);
+            c.line_to(19., 10.5);
+            c.line_to(12.5, 10.5);
+            c.close_path();
+        }
+        Eye => {
+            c.move_to(2.5, 12.);
+            c.curve_to(5., 7., 8.5, 5., 12., 5.);
+            c.curve_to(15.5, 5., 19., 7., 21.5, 12.);
+            c.curve_to(19., 17., 15.5, 19., 12., 19.);
+            c.curve_to(8.5, 19., 5., 17., 2.5, 12.);
+            c.close_path();
+            c.new_sub_path();
+            c.arc(12., 12., 3., 0., 2. * PI);
         }
         Welcome => welcome(c),
         Claude => {

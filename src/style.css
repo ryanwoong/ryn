@@ -56,7 +56,7 @@ window.ryn decoration {
 
 .ryn .bar {
   padding: 0 10px 0 0;
-  min-height: 54px;
+  min-height: 44px;
   border-bottom: 1px solid @ryn_divider;
 }
 
@@ -72,12 +72,12 @@ window.ryn decoration {
 }
 
 .ryn .brand {
-  min-width: 218px;
-  padding-left: 22px;
+  min-width: 200px;
+  padding-left: 16px;
 }
 
 .ryn .wordmark {
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 700;
   letter-spacing: -1px;
 }
@@ -86,6 +86,11 @@ window.ryn decoration {
   min-width: 32px;
   min-height: 30px;
   margin: 10px 1px;
+}
+
+.ryn .bar .tool {
+  margin-top: 5px;
+  margin-bottom: 5px;
 }
 
 .ryn revealer + .tool {
@@ -110,38 +115,27 @@ window.ryn decoration {
 }
 
 .ryn .sidebar {
-  min-width: 212px;
-  padding: 18px 14px 14px;
+  min-width: 196px;
+  padding: 10px;
 }
 
-.ryn .nav {
-  padding: 0 12px;
-  min-height: 40px;
+.ryn .sidebar .nav {
+  padding: 0 9px;
+  min-height: 30px;
+  font-size: 13px;
   font-weight: 500;
 }
 
-.ryn .new {
-  background: @ryn_new;
-  border: 1px solid @ryn_border;
+.ryn .sidebar > .nav + .nav {
+  margin-top: 4px;
 }
 
-.ryn .new:hover {
-  background: @ryn_new_hover;
-}
 .ryn .shortcut {
   font-size: 11px;
   color: @ryn_hint;
   font-weight: 400;
 }
 
-.ryn .caption {
-  font-size: 12px;
-  color: @ryn_hint;
-  font-weight: 600;
-  margin: 26px 10px 12px;
-}
-
-.ryn .composer,
 .ryn .landing {
   min-width: 534px;
 }
@@ -154,33 +148,6 @@ window.ryn decoration {
   font-size: 15px;
   color: @ryn_subtitle;
   margin-top: 6px;
-}
-.ryn .field {
-  font-size: 13px;
-  font-weight: 600;
-  color: @ryn_field;
-  margin: 28px 0 10px;
-}
-.ryn .choose {
-  background: @ryn_card;
-  border: 1px solid @ryn_card_border;
-  border-radius: 11px;
-  padding: 0 16px;
-  min-height: 52px;
-}
-
-.ryn .choose:hover {
-  background: @ryn_card_hover;
-  border-color: @ryn_card_edge;
-}
-
-.ryn .path {
-  font-size: 14px;
-}
-.ryn .change {
-  color: @ryn_link;
-  font-size: 13px;
-  font-weight: 500;
 }
 .ryn .profile-name {
   font-size: 15px;
@@ -204,17 +171,36 @@ window.ryn decoration {
   background: @ryn_primary_pressed;
 }
 .ryn .session {
-  border-radius: 9px;
+  margin-left: 18px;
+}
+.ryn .project-link,
+.ryn .session {
+  border-radius: 6px;
+  transition: background-color 100ms ease;
+}
+.ryn .project-link.hovered,
+.ryn .session.hovered {
+  background: @ryn_hover;
 }
 .ryn .session.selected {
   background: @ryn_session;
 }
+.ryn .project-link button:hover,
+.ryn .session button:hover {
+  background: transparent;
+}
 .ryn .session .open {
-  padding: 10px 4px 10px 10px;
+  padding: 0 8px;
+  min-height: 28px;
+  border-radius: 6px;
 }
 .ryn .session-name {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
+}
+.ryn .session-status {
+  font-size: 11px;
+  color: @ryn_muted;
 }
 .ryn .detail,
 .ryn .ended {
@@ -246,18 +232,6 @@ window.ryn decoration {
   margin-right: 16px;
 }
 
-.ryn .launch {
-  margin-top: 22px;
-}
-
-.ryn .current-profile {
-  padding: 0 12px;
-  border: 1px solid @ryn_card_border;
-  border-radius: 10px;
-}
-.ryn .launch .start {
-  min-width: 164px;
-}
 .ryn .settings {
   background: @ryn_canvas;
   border: 1px solid @ryn_border;
@@ -392,8 +366,7 @@ window.ryn decoration {
 .ryn .agent-entry:focus {
   border-color: @ryn_selection_edge;
 }
-.ryn .actions .start .glyph,
-.ryn .launch .start .glyph {
+.ryn .actions .start .glyph {
   color: @ryn_primary_text;
 }
 .ryn .settings .actions .tool {
@@ -518,20 +491,18 @@ window.ryn decoration {
 .ryn .add .glyph {
   color: @ryn_primary_text;
 }
-.ryn .nav.selected,
-.ryn .project-link.selected {
+.ryn .nav.selected {
   background: @ryn_session;
   color: @ryn_link;
 }
-.ryn .nav.selected .glyph,
-.ryn .project-link.selected .glyph {
+.ryn .nav.selected .glyph {
   color: @ryn_link;
 }
 .ryn .nav.selected .shortcut {
   color: @ryn_link;
 }
 .ryn .project-header {
-  margin: 20px 0 5px 10px;
+  margin: 10px 0 1px 9px;
 }
 .ryn .section {
   color: @ryn_hint;
@@ -539,7 +510,9 @@ window.ryn decoration {
   font-weight: 600;
 }
 .ryn .project-header .tool {
-  margin: 0;
+  min-width: 28px;
+  min-height: 24px;
+  margin: 0 3px;
 }
 .ryn .placeholder {
   font-size: 13px;
@@ -547,8 +520,20 @@ window.ryn decoration {
   margin: 6px 12px;
 }
 .ryn .project-link {
-  min-height: 38px;
-  padding: 0 12px;
+  min-height: 30px;
+}
+.ryn .project-folder {
+  padding-left: 9px;
+  border-radius: 6px;
+}
+.ryn .project-link .project-new {
+  min-width: 34px;
+  border-radius: 6px;
+  opacity: 0;
+}
+.ryn .project-link.hovered .project-new,
+.ryn.keyboard-navigation .project-new:focus {
+  opacity: 1;
 }
 .ryn .project-title {
   font-size: 13px;
@@ -570,34 +555,38 @@ window.ryn decoration {
   padding: 0 16px;
   border-radius: 10px;
 }
-.ryn .new {
-  margin-top: 6px;
-}
 
 .ryn .archive {
-  padding: 32px 36px;
+  padding: 22px 28px;
 }
 .ryn .history-item,
 .ryn .history-action {
   background: @ryn_card;
   border: 1px solid @ryn_card_border;
   border-radius: 10px;
-  padding: 10px 14px;
+  padding: 6px 10px;
 }
 .ryn .history-action {
+  color: @ryn_link;
   font-size: 13px;
   font-weight: 500;
 }
 .ryn .history-item {
-  padding: 15px 18px;
+  padding: 0 12px 0 0;
+}
+.ryn .archive-open {
+  padding: 9px 12px;
+}
+.ryn .archive-open:hover {
+  background: @ryn_card_hover;
+}
+.ryn .history-action.archive-delete {
+  color: @ryn_danger;
 }
 .ryn .history-item:hover,
 .ryn .history-action:hover {
   background: @ryn_card_hover;
   border-color: @ryn_card_edge;
-}
-.ryn .history-action:disabled {
-  color: @ryn_hint;
 }
 .ryn .user-message,
 .ryn .agent-message {
@@ -620,9 +609,6 @@ window.ryn decoration {
 }
 .ryn .preference:disabled {
   opacity: 0.48;
-}
-.ryn .session {
-  transition: background-color 100ms ease;
 }
 .ryn button:active {
   opacity: 0.82;
@@ -711,6 +697,7 @@ window.ryn decoration {
   min-height: 32px;
   padding: 0 6px;
 }
+.ryn .project-folder stack,
 .ryn .disclosure stack {
   background: transparent;
 }
@@ -801,21 +788,254 @@ window.ryn decoration {
   background: @ryn_card;
   padding: 4px;
 }
-.ryn .transcript,
-.ryn .transcript text {
-  background: @ryn_canvas;
-  color: @ryn_text;
+.ryn .transcript {
+  padding: 28px 0 24px;
   font-size: 15px;
+}
+.ryn .message-author {
+  font-size: 12px;
+  font-weight: 600;
+  color: @ryn_muted;
+}
+.ryn .message-bubble {
+  padding: 10px 15px;
+  border-radius: 18px;
+}
+.ryn .message-user {
+  margin-left: 96px;
+}
+.ryn .message-user .message-bubble {
+  padding: 10px 18px;
+  border-radius: 22px;
+  background: @ryn_session;
+  color: @ryn_text;
+}
+.ryn .message-assistant .message-bubble {
+  padding: 0;
+  border-radius: 0;
+  color: @ryn_text;
+}
+.ryn .message-error .message-bubble {
+  background: alpha(@ryn_danger, 0.08);
+  color: @ryn_danger;
+  border: 1px solid alpha(@ryn_danger, 0.35);
+}
+.ryn .message-event .message-bubble {
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: @ryn_hover;
+  color: @ryn_muted;
+  font-size: 12px;
+}
+.ryn .chain-header {
+  padding: 3px 10px 3px 4px;
+  border-radius: 999px;
+}
+.ryn .chain-header:hover {
+  background: @ryn_hover;
+}
+.ryn .chain-header .thinking-text,
+.ryn .chain-header .glyph {
+  color: @ryn_muted;
+}
+.ryn .chain-steps {
+  margin: 6px 0 8px 12px;
+  padding-left: 16px;
+  border-left: 2px solid @ryn_divider;
+}
+.ryn .chain-steps label,
+.ryn .chain-steps .md-h1,
+.ryn .chain-steps .md-h2,
+.ryn .chain-steps .md-h3,
+.ryn .chain-steps .md-h4 {
+  color: @ryn_subtitle;
+  font-size: 14px;
+}
+.ryn .chain-steps .chain-tool-text {
+  color: @ryn_muted;
+  font-size: 13px;
+}
+.ryn .chain-steps .chain-dot {
+  color: @ryn_card_edge;
+  font-size: 8px;
+}
+.ryn .thinking-text {
+  color: @ryn_link;
+  font-size: 13px;
+  font-weight: 600;
+}
+/* The global selection sets white text for its solid purple; this lighter
+   tint needs the normal text color to stay readable. */
+.ryn .message-bubble label selection,
+.ryn .md-text text selection {
+  background: alpha(@ryn_focus, 0.35);
+  color: @ryn_text;
+}
+/* Reply prose is a read-only text view: it takes the bubble's text color
+   and leaves the background to the transcript. */
+.ryn textview.md-text,
+.ryn .md-text text {
+  background: transparent;
+  color: @ryn_text;
+}
+.ryn .chain-steps .md-text text {
+  color: @ryn_subtitle;
+}
+.ryn .chain-steps textview.md-text {
+  font-size: 14px;
+}
+.ryn .message-actions {
+  margin-top: -2px;
+}
+.ryn .message-tool {
+  min-width: 28px;
+  min-height: 28px;
+}
+.ryn .message-tool:disabled {
+  opacity: 0.35;
+}
+/* Copy and edit show while the pointer is over their message. */
+.ryn .message-tools {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.ryn .message-tools.shown {
+  opacity: 1;
+}
+.ryn .message-version {
+  margin: 0 1px;
+  font-size: 12px;
+  font-feature-settings: "tnum";
+  color: @ryn_muted;
+}
+/* Editing your message in place: a card like the composer. */
+.ryn .message-user.editing {
+  margin-left: 0;
+}
+.ryn .message-editor {
+  padding: 4px;
+  background: @ryn_card;
+  border: 1px solid @ryn_card_border;
+  border-radius: 18px;
+}
+.ryn .message-editor .prompt,
+.ryn .message-editor .prompt text,
+.ryn .message-editor scrolledwindow {
+  background: transparent;
+}
+.ryn .message-editor.selected {
+  border-color: @ryn_selection_edge;
+  box-shadow: 0 0 0 3px alpha(@ryn_primary, 0.09);
+}
+.ryn .message-editor .actions {
+  padding: 0 6px 6px;
+}
+
+/* No fade at the ends of the transcript or other scrolled areas. */
+.ryn scrolledwindow overshoot,
+.ryn scrolledwindow undershoot {
+  background: none;
+  box-shadow: none;
+}
+
+.ryn .message-bubble link {
+  color: @ryn_link;
+}
+
+.ryn .md-h1 {
+  font-size: 21px;
+  font-weight: 700;
+}
+.ryn .md-h2 {
+  font-size: 18px;
+  font-weight: 700;
+}
+.ryn .md-h3 {
+  font-size: 16px;
+  font-weight: 700;
+}
+.ryn .md-h4 {
+  font-size: 15px;
+  font-weight: 700;
+}
+.ryn .md-quote {
+  padding: 2px 0 2px 12px;
+  border-left: 3px solid @ryn_card_edge;
+  color: @ryn_subtitle;
+}
+.ryn .md-marker {
+  min-width: 14px;
+  color: @ryn_muted;
+}
+.ryn .md-task {
+  color: @ryn_link;
+}
+.ryn separator.md-rule {
+  min-height: 1px;
+  margin: 4px 0;
+  background: @ryn_divider;
+}
+.ryn .md-code {
+  background: @ryn_sidebar;
+  border: 1px solid @ryn_border;
+  border-radius: 10px;
+}
+.ryn .md-code scrolledwindow,
+.ryn .md-code viewport {
+  background: transparent;
+}
+.ryn .md-code-header {
+  padding: 4px 6px 4px 12px;
+  border-bottom: 1px solid @ryn_divider;
+}
+.ryn .md-code-lang {
+  font-size: 12px;
+  color: @ryn_muted;
+}
+.ryn .md-copy {
+  min-width: 26px;
+  min-height: 26px;
+  border-radius: 6px;
+}
+.ryn .md-copy .glyph,
+.ryn .message-tool .glyph {
+  color: @ryn_muted;
+}
+.ryn .md-copy:hover,
+.ryn .message-tool:hover {
+  background: @ryn_hover;
+}
+.ryn .md-copy:hover .glyph,
+.ryn .message-tool:hover .glyph {
+  color: @ryn_link;
+}
+.ryn .md-code-text {
+  padding: 10px 12px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 13px;
+}
+.ryn .md-table {
+  border: 1px solid @ryn_border;
+  border-radius: 8px;
+}
+.ryn .md-cell {
+  padding: 6px 10px;
+  border-bottom: 1px solid @ryn_divider;
+}
+.ryn .md-cell.md-head {
+  font-weight: 700;
+  background: @ryn_hover;
+}
+.ryn .md-cell.md-even {
+  background: alpha(@ryn_hover, 0.5);
 }
 
 .ryn .chat-page {
-  padding: 16px 26px 24px;
+  padding: 12px 0 20px;
 }
 .ryn .chat-toolbar {
-  border-bottom: 1px solid @ryn_divider;
-  padding-bottom: 14px;
+  padding-bottom: 2px;
 }
-.ryn .chat-profile,
 .ryn .chat-control {
   padding: 0 12px;
   min-height: 34px;
@@ -825,55 +1045,153 @@ window.ryn decoration {
   border-radius: 10px;
   background: @ryn_card;
 }
-.ryn .chat-profile {
-  background: @ryn_sidebar;
+.ryn .chat-choice {
+  min-height: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: @ryn_subtitle;
 }
-.ryn .chat-profile:hover,
+.ryn .chat-choice:disabled {
+  color: @ryn_muted;
+}
+.ryn .chat-choice:hover,
 .ryn .chat-control:hover {
   border-color: @ryn_card_edge;
   background: @ryn_hover;
+  color: @ryn_link;
 }
 .ryn .chat-control:hover .glyph,
-.ryn .chat-profile:hover .glyph {
+.ryn .chat-choice:hover .glyph {
   color: @ryn_link;
+}
+/* Modes that run tools without asking stand out in the danger color. */
+.ryn .chat-choice.danger-mode,
+.ryn .chat-choice.danger-mode .glyph {
+  color: @ryn_danger;
+}
+.ryn .chat-choice.danger-mode {
+  background: alpha(@ryn_danger, 0.1);
+}
+.ryn .chat-choice.danger-mode:hover {
+  border-color: alpha(@ryn_danger, 0.35);
+  background: alpha(@ryn_danger, 0.18);
+  color: @ryn_danger;
+}
+.ryn .chat-choice.danger-mode:hover .glyph {
+  color: @ryn_danger;
+}
+.ryn .popup-option.danger-option .nav-label,
+.ryn .popup-option.danger-option .glyph {
+  color: @ryn_danger;
+}
+.ryn .popup-option.danger-option:hover,
+.ryn .popup-option.danger-option:focus {
+  background: alpha(@ryn_danger, 0.1);
+}
+.ryn .popup-option.danger-option:disabled .nav-label,
+.ryn .popup-option.danger-option:disabled .glyph {
+  color: alpha(@ryn_danger, 0.5);
+}
+.ryn .approval-warning {
+  font-size: 12px;
+  color: @ryn_danger;
+}
+.ryn .choice-heading {
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: @ryn_muted;
+}
+.ryn .choice-apply {
+  padding: 0 8px;
 }
 .ryn .chat-composer {
   padding: 4px;
   background: @ryn_card;
   border: 1px solid @ryn_card_border;
-  border-radius: 16px;
+  border-radius: 24px;
   box-shadow: 0 2px 9px alpha(@ryn_shadow, 0.12);
 }
-.ryn .chat-composer.selected {
+/* The composer's own background shows through its text view, whose square
+   corners would otherwise paint over the rounded border. */
+.ryn .chat-composer .prompt,
+.ryn .chat-composer .prompt text,
+.ryn .chat-composer scrolledwindow {
+  background: transparent;
+}
+.ryn .project-chat .chat-composer.selected,
+.ryn.keyboard-navigation .chat-composer.selected {
   border-color: @ryn_selection_edge;
   box-shadow: 0 0 0 3px alpha(@ryn_primary, 0.09);
+}
+/* Slash-command list: a card floating just above the composer. The margin
+   leaves room inside the overlay for the shadow. */
+.ryn .command-picker {
+  margin: 16px 0 8px;
+  padding: 6px;
+  background: @ryn_card;
+  border: 1px solid @ryn_card_border;
+  border-radius: 16px;
+  box-shadow: 0 4px 12px alpha(@ryn_shadow, 0.28),
+    0 1px 2px alpha(@ryn_shadow, 0.12);
+}
+.ryn .command-picker scrolledwindow,
+.ryn .command-picker viewport,
+.ryn .command-picker list {
+  background: transparent;
+}
+.ryn .command-picker list row {
+  padding: 0;
+  border-radius: 10px;
+  background: transparent;
+}
+.ryn .command-picker list row:hover {
+  background: @ryn_hover;
+}
+.ryn .command-picker list row:selected {
+  background: @ryn_selection;
+}
+.ryn .command-row {
+  min-height: 34px;
+  padding: 0 12px;
+}
+.ryn .command-name {
+  color: @ryn_text;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ryn .command-description {
+  color: @ryn_muted;
+  font-size: 13px;
+}
+.ryn .command-source {
+  color: @ryn_hint;
+  font-size: 11px;
+}
+.ryn .command-picker list row:selected .command-name {
+  color: @ryn_link;
+}
+.ryn .command-picker list row:selected .command-description {
+  color: @ryn_text;
+}
+.ryn .command-hint {
+  padding: 10px 12px;
 }
 .ryn .chat-placeholder {
   color: @ryn_hint;
 }
 .ryn .chat-footer {
-  padding: 0 6px 6px 12px;
-}
-.ryn .chat-key,
-.ryn .chat-hint {
-  color: @ryn_muted;
-  font-size: 12px;
-}
-.ryn .chat-key {
-  background: @ryn_sidebar;
-  border: 1px solid @ryn_card_border;
-  border-radius: 5px;
-  padding: 2px 5px;
-  font-size: 11px;
-  font-weight: 500;
+  padding: 0 5px 5px 6px;
 }
 .ryn .chat-footer .start,
 .ryn .chat-stop {
-  min-width: 88px;
-  min-height: 36px;
-  font-size: 14px;
+  min-width: 72px;
+  min-height: 30px;
+  font-size: 13px;
   font-weight: 600;
-  border-radius: 10px;
+  border-radius: 8px;
 }
 .ryn .chat-footer .start .glyph {
   color: @ryn_primary_text;
@@ -941,53 +1259,85 @@ window.ryn decoration {
   font-size: 14px;
   font-weight: 600;
 }
-.ryn.record-dialog {
+.ryn .record-dialog {
+  box-shadow: 0 6px 18px @ryn_shadow;
   color: @ryn_text;
   background: @ryn_canvas;
-  border-radius: 0 0 12px 12px;
-}
-.ryn.record-dialog decoration {
-  margin: 4px;
-  padding: 0;
   border-radius: 12px;
-  box-shadow: none;
   border: 1px solid @ryn_card_border;
-  background: @ryn_sidebar;
 }
-.ryn.record-dialog .workspace-header {
+.ryn .record-dialog .workspace-header {
   padding: 10px 18px;
   background: @ryn_sidebar;
   border-radius: 12px 12px 0 0;
 }
-.ryn.record-dialog .workspace-header .tool {
+.ryn .record-dialog .workspace-header .tool {
   margin: 0;
 }
-.ryn.record-dialog .actions {
+.ryn .record-dialog .actions {
   background: @ryn_sidebar;
   border-radius: 0 0 12px 12px;
   border-top: 1px solid @ryn_divider;
   padding: 14px 22px;
 }
-.ryn.record-dialog textview,
-.ryn.record-dialog textview text {
+.ryn .record-dialog textview,
+.ryn .record-dialog textview text {
   color: @ryn_text;
   background: @ryn_card;
 }
 
-.ryn.record-dialog .dialog-message {
+.ryn .record-dialog .dialog-message {
   color: @ryn_text;
   padding: 22px 24px 26px;
   font-size: 15px;
 }
-.ryn.record-dialog .actions .destructive {
+.ryn .record-dialog .actions .destructive {
   background: @ryn_danger;
   color: @ryn_canvas;
   font-weight: 600;
 }
-.ryn.record-dialog .actions .destructive:hover {
+.ryn .record-dialog .actions .destructive:hover {
   background: shade(@ryn_danger, 0.9);
 }
-.ryn.record-dialog button:disabled {
+.ryn .record-dialog.confirmation .workspace-header,
+.ryn .record-dialog.confirmation .actions {
+  background: @ryn_canvas;
+}
+.ryn .record-dialog.confirmation .workspace-header {
+  min-height: 0;
+  padding: 12px 12px 0 16px;
+  border-bottom: none;
+}
+.ryn .record-dialog.confirmation .workspace-title {
+  min-height: 26px;
+  font-size: 16px;
+  font-weight: 600;
+}
+.ryn .record-dialog.confirmation .workspace-header > .glyph {
+  color: @ryn_danger;
+}
+.ryn .record-dialog.confirmation.archive-session .workspace-header > .glyph {
+  color: @ryn_link;
+}
+.ryn .record-dialog.confirmation .workspace-header .tool {
+  min-height: 26px;
+  min-width: 26px;
+}
+.ryn .record-dialog.confirmation .dialog-message {
+  padding: 4px 18px 0 46px;
+  font-size: 14px;
+  color: @ryn_subtitle;
+}
+.ryn .record-dialog.confirmation .actions {
+  padding: 14px 16px;
+  border-top: none;
+}
+.ryn .record-dialog.confirmation .actions button {
+  min-height: 28px;
+  padding: 0 12px;
+  border-radius: 7px;
+}
+.ryn .record-dialog button:disabled {
   opacity: 0.48;
 }
 .ryn .picker {
@@ -1017,8 +1367,98 @@ window.ryn decoration {
   color: @ryn_link;
   background: @ryn_selection;
 }
-.ryn.record-dialog .actions .error {
+.ryn .record-dialog .actions .error {
   color: @ryn_danger;
+}
+.ryn .profile-editor .workspace-header {
+  padding: 20px 26px 12px 30px;
+  border-bottom: none;
+  background: @ryn_canvas;
+}
+.ryn .profile-editor .workspace-header > .glyph {
+  color: @ryn_link;
+  background: @ryn_selection;
+  border-radius: 10px;
+  min-width: 34px;
+  min-height: 34px;
+}
+.ryn .profile-editor .workspace-title {
+  font-size: 20px;
+}
+.ryn .profile-editor .workspace-form {
+  padding: 12px 30px 24px;
+}
+.ryn .profile-editor .actions {
+  background: @ryn_canvas;
+  padding: 16px 30px 20px;
+}
+.ryn .profile-editor .actions button {
+  min-height: 36px;
+  padding: 0 16px;
+}
+.ryn .profile-editor .agent-entry,
+.ryn .profile-editor .workspace-select button {
+  min-height: 40px;
+  font-size: 14px;
+}
+.ryn .profile-editor .workspace-select button {
+  padding: 0 12px;
+}
+.ryn .profile-agents .agent-choice {
+  min-height: 46px;
+  font-size: 14px;
+  font-weight: 500;
+  border-radius: 10px;
+}
+.ryn .profile-mode {
+  outline-style: none;
+  border: 1px solid @ryn_card_border;
+  border-radius: 10px;
+  padding: 14px 16px;
+  background: @ryn_card;
+}
+.ryn .profile-mode radio {
+  margin-right: 12px;
+  min-width: 14px;
+  min-height: 14px;
+  border-radius: 50%;
+  border: 1px solid @ryn_radio;
+  background: @ryn_card;
+  box-shadow: none;
+  -gtk-icon-source: none;
+}
+.ryn .profile-mode:checked radio {
+  background: @ryn_primary;
+  border-color: @ryn_primary;
+  box-shadow: inset 0 0 0 3px @ryn_card;
+}
+.ryn .profile-editor .agent-choice:not(:checked):hover,
+.ryn .profile-mode:hover {
+  background: @ryn_card_hover;
+  border-color: @ryn_card_edge;
+}
+.ryn .profile-mode:checked {
+  background: @ryn_selection;
+  border-color: @ryn_selection_edge;
+}
+.ryn .profile-mode-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+.ryn .profile-mode:checked .profile-mode-title {
+  color: @ryn_link;
+}
+.ryn .profile-links {
+  border-top: 1px solid @ryn_divider;
+  padding-top: 8px;
+}
+.ryn .profile-link {
+  padding: 0 6px;
+  min-height: 42px;
+}
+.ryn .profile-link:hover .glyph,
+.ryn .profile-link:hover .section {
+  color: @ryn_link;
 }
 popover.ryn-choices {
   padding: 6px;
@@ -1034,6 +1474,10 @@ popover.ryn-choices viewport {
 .ryn .popup-option {
   padding: 9px 12px;
   min-width: 180px;
+}
+.ryn .chat-menu .popup-option {
+  padding: 6px 10px;
+  font-size: 13px;
 }
 .ryn .popup-option:focus,
 .ryn .popup-option:hover {
@@ -1072,4 +1516,19 @@ menu menuitem:disabled {
 menu separator {
   background: @ryn_divider;
   margin: 4px;
+}
+
+/* Sidebar chat state: the working mark, or a dot and bold name for a reply
+   you haven't opened. */
+.ryn .session.unread .session-name {
+  font-weight: 700;
+}
+.ryn .session.dragging {
+  opacity: 0.4;
+}
+.ryn .session.drop-above {
+  box-shadow: inset 0 2px @ryn_primary;
+}
+.ryn .session.drop-below {
+  box-shadow: inset 0 -2px @ryn_primary;
 }

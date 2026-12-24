@@ -3,11 +3,10 @@ use crate::{
     view::clipped,
     workspace::{Provider, uuid},
 };
-use gtk::Window;
 
 use crate::settings::{Editor, Saved};
 
-fn record_error(dialog: &Window, message: &str) {
+fn record_error(dialog: &Box, message: &str) {
     crate::dialogs::error(dialog, message)
 }
 
@@ -234,14 +233,11 @@ impl App {
         };
         match result {
             Ok(()) => editor.dialog.show_all(),
-            Err(e) => {
-                editor.dialog.close();
-                self.error(&e);
-            }
+            Err(e) => self.error(&e),
         }
     }
 
-    pub(super) fn add_profile_provider(self: &Rc<Self>, parent: &Window, choices: &ComboBoxText) {
+    pub(super) fn add_profile_provider(self: &Rc<Self>, parent: &Box, choices: &ComboBoxText) {
         let w = match Workspace::load(&self.config) {
             Ok(w) => w,
             Err(e) => return record_error(parent, &e),
@@ -278,7 +274,7 @@ impl App {
         }
         note(
             form,
-            "Use an OpenAI-compatible Chat Completions endpoint. Keep keys out of the URL. Model discovery contacts the saved provider.",
+            "Use an OpenAI-compatible Chat Completions endpoint. HTTP sends prompts and keys unencrypted. Use it only on localhost or a trusted private network. Model discovery contacts the saved provider.",
         );
         let id = if target.is_empty() {
             uuid()
@@ -322,7 +318,7 @@ impl App {
         if !target.is_empty() {
             let discover = action(form, "Test connection and list models");
             let results = Box::new(Vertical, 6);
-            let result = text(&results, "Discovered model IDs", "");
+            let result = text(&results, "Models and reported token limits", "");
             result.set_editable(false);
             results.show_all();
             results.set_no_show_all(true);
@@ -336,8 +332,18 @@ impl App {
                 let p = p.clone();
                 let result = result.clone();
                 glib::MainContext::default().spawn_local(async move {
-                    let msg = match gtk::gio::spawn_blocking(move || crate::runtime::models(&p)).await {
-                        Ok(Ok(ids)) => format!("Connected · {} models\n{}", ids.len(), ids.join("\n")),
+                    let msg = match gtk::gio::spawn_blocking(move || crate::runtime::catalog(&p)).await {
+                        Ok(Ok(catalog)) => {
+                            let mut lines = vec![format!("Connected · {} models", catalog.models.len())];
+                            for model in catalog.models {
+                                lines.push(model.id);
+                                let limits = model.limits.summary();
+                                if !limits.is_empty() {
+                                    lines.push(format!("    {limits}"));
+                                }
+                            }
+                            lines.join("\n")
+                        }
                         Ok(Err(e)) => e,
                         Err(_) => "Discovery failed".into(),
                     };
@@ -376,7 +382,7 @@ impl App {
     }
     fn update_wallet(
         self: &Rc<Self>,
-        dialog: &Window,
+        dialog: &Box,
         saved: Saved,
         w: Workspace,
         old: String,
@@ -385,13 +391,13 @@ impl App {
     ) {
         let dialog = dialog.clone();
         let config = self.config.clone();
-        Editor::set_busy(&dialog, true);
+        dialog.set_sensitive(false);
         glib::MainContext::default().spawn_local(async move {
             let result = gtk::gio::spawn_blocking(move || {
                 crate::credentials::save_provider(&config, &w, &new, &key, &old)
             })
             .await;
-            Editor::set_busy(&dialog, false);
+            dialog.set_sensitive(true);
             match result {
                 Ok(Ok(_)) => saved.finish(&dialog),
                 Ok(Err(e)) => record_error(&dialog, &e),
@@ -401,7 +407,7 @@ impl App {
     }
     pub(super) fn add_profile_server(
         self: &Rc<Self>,
-        parent: &Window,
+        parent: &Box,
         added: impl Fn(&str) + 'static,
     ) {
         let editor = Editor::new(parent, Icon::Shell, "Add server", "Save server");
@@ -508,7 +514,7 @@ impl App {
             scope.set_sensitive(false)
         }
         let body = text(form, "Memory", &selected[1]);
-        dialog.set_focus(Some(&body));
+        dialog.connect_show(clone!(@weak body => move |_| body.grab_focus()));
         let options = options(form);
         let pinned = toggle(&options, "Pin in context", selected[2] == "1");
         let enabled = toggle(&options, "Enabled", selected[3] == "1");
