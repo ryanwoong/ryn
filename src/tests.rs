@@ -669,6 +669,269 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     });
     app.close(id);
     native_workspace(&app, &initial);
+    editing_keeps_earlier_versions();
+}
+
+/// Buttons under `widget` that screen readers know as `name`.
+fn named(widget: &gtk::Widget, name: &str) -> Vec<gtk::Button> {
+    let mut found = Vec::new();
+    if let Some(button) = widget.downcast_ref::<gtk::Button>()
+        && button.accessible().and_then(|a| a.name()).as_deref() == Some(name)
+    {
+        found.push(button.clone());
+    }
+    if let Some(container) = widget.downcast_ref::<gtk::Container>() {
+        for child in container.children() {
+            found.extend(named(&child, name));
+        }
+    }
+    found
+}
+
+/// Ryn shows no hover tooltips anywhere.
+fn assert_no_tooltips(widget: &gtk::Widget) {
+    assert!(
+        !widget.has_tooltip() && widget.tooltip_text().is_none(),
+        "{} has a tooltip",
+        widget.type_().name()
+    );
+    if let Some(container) = widget.downcast_ref::<gtk::Container>() {
+        container.forall(assert_no_tooltips);
+    }
+}
+
+fn crossing(kind: gdk::EventType, detail: gdk::NotifyType) -> gdk::Event {
+    use glib::translate::IntoGlib;
+    let mut event = gdk::Event::new(kind);
+    event
+        .downcast_mut::<gdk::EventCrossing>()
+        .unwrap()
+        .as_mut()
+        .detail = detail.into_glib();
+    event
+}
+
+/// Editing a message you sent starts the conversation again from there and
+/// keeps each earlier version, which the ‹ 1 / 2 › switcher shows again.
+fn editing_keeps_earlier_versions() {
+    use crate::{
+        history::History,
+        workspace::{MAIN, Provider, Workspace},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let app = App::new(root.path().join("config"), root.path().join("data"));
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut agent = Agent::from(Profile::Native);
+    agent.options.provider = "fixture".into();
+    agent.options.model = "main".into();
+    let mut w = Workspace {
+        profile: agent.id.clone(),
+        ..Default::default()
+    };
+    w.providers.insert(
+        "fixture".into(),
+        Provider {
+            name: "fixture".into(),
+            url: format!("http://{}/v1", server.local_addr().unwrap()),
+            secret: String::new(),
+        },
+    );
+    w.save(&app.config).unwrap();
+    Agent::save(&app.config, &[agent]).unwrap();
+    app.refresh_profiles();
+    let (sent, requests) = std::sync::mpsc::channel::<Vec<String>>();
+    thread::spawn(move || echo_server(server, sent));
+    app.open_main();
+    let chat = app.chats.borrow()[MAIN].clone();
+    let page = chat.page.upcast_ref::<gtk::Widget>();
+    let db = History::open(&app.data).unwrap();
+    let texts = || {
+        db.read(MAIN)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.text)
+            .collect::<Vec<_>>()
+    };
+    for message in ["First", "Second"] {
+        app.ask(&chat, message.into(), None).unwrap();
+        assert!(
+            named(page, "Edit message")
+                .iter()
+                .all(|b| !b.is_sensitive())
+        );
+        wait_for(|| !chat.busy());
+        requests.recv().unwrap();
+    }
+    assert_eq!(texts(), ["First", "Reply 1", "Second", "Reply 2"]);
+    assert_no_tooltips(app.ui.window.upcast_ref());
+
+    // Every saved message copies with an icon; yours can also be edited.
+    let copies = named(page, "Copy message");
+    assert_eq!(copies.len(), 4);
+    assert!(
+        copies
+            .iter()
+            .all(|b| b.child().unwrap().is::<gtk::DrawingArea>())
+    );
+    copies[2].emit_clicked();
+    assert_eq!(named(page, "Copied").len(), 1);
+    let clipboard = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+    assert_eq!(clipboard.wait_for_text().as_deref(), Some("Second"));
+    let edits = named(page, "Edit message");
+    assert_eq!(edits.len(), 2);
+    assert!(edits.iter().all(|b| b.is_sensitive()));
+    assert!(named(page, "Previous version").is_empty());
+
+    // The icons show while the pointer is over the message, even over its text.
+    let row = edits[1].ancestor(gtk::EventBox::static_type()).unwrap();
+    let tools = edits[1].parent().unwrap();
+    let shown = || tools.style_context().has_class("shown");
+    assert!(!shown());
+    let cross = |signal: &str, kind, detail| {
+        row.emit_by_name::<bool>(signal, &[&crossing(kind, detail)]);
+    };
+    cross(
+        "enter-notify-event",
+        gdk::EventType::EnterNotify,
+        gdk::NotifyType::Ancestor,
+    );
+    assert!(shown());
+    cross(
+        "leave-notify-event",
+        gdk::EventType::LeaveNotify,
+        gdk::NotifyType::Inferior,
+    );
+    assert!(shown());
+    cross(
+        "leave-notify-event",
+        gdk::EventType::LeaveNotify,
+        gdk::NotifyType::Ancestor,
+    );
+    assert!(!shown());
+
+    // Escape leaves the message as it was.
+    edits[1].emit_clicked();
+    let editor = || crate::chats::markdown::tests::with_class(page, "message-editor");
+    let entry = find_widget::<gtk::TextView>(&editor().unwrap()).unwrap();
+    let buffer = entry.buffer().unwrap();
+    assert_eq!(
+        buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), false)
+            .unwrap(),
+        "Second"
+    );
+    let mut escape = gdk::Event::new(gdk::EventType::KeyPress);
+    escape
+        .downcast_mut::<gdk::EventKey>()
+        .unwrap()
+        .as_mut()
+        .keyval = *gdk::keys::constants::Escape;
+    entry.emit_by_name::<bool>("key-press-event", &[&escape]);
+    assert!(editor().is_none());
+    assert_eq!(texts(), ["First", "Reply 1", "Second", "Reply 2"]);
+
+    // Sending an edit asks again from the messages before it.
+    edits[1].emit_clicked();
+    let editor = editor().unwrap();
+    let entry = find_widget::<gtk::TextView>(&editor).unwrap();
+    entry.buffer().unwrap().set_text("  ");
+    let send = labeled_button(editor.upcast_ref(), "Send").unwrap();
+    assert!(!send.is_sensitive());
+    entry.buffer().unwrap().set_text("Second, edited");
+    send.emit_clicked();
+    wait_for(|| !chat.busy());
+    let request = requests.recv().unwrap();
+    assert!(request.iter().any(|m| m.contains("First")));
+    assert!(request.iter().any(|m| m == "Reply 1"));
+    assert!(
+        !request
+            .iter()
+            .any(|m| m == "Second" || m.contains("Reply 2"))
+    );
+    assert!(request.last().unwrap().contains("Second, edited"));
+    assert_eq!(texts(), ["First", "Reply 1", "Second, edited", "Reply 3"]);
+    assert!(has_label(page, "2 / 2"));
+    assert!(!named(page, "Next version")[0].is_sensitive());
+
+    // Editing the first message keeps the second's versions with the old one.
+    named(page, "Edit message")[0].emit_clicked();
+    let editor = crate::chats::markdown::tests::with_class(page, "message-editor").unwrap();
+    find_widget::<gtk::TextView>(&editor)
+        .unwrap()
+        .buffer()
+        .unwrap()
+        .set_text("Only");
+    assert!(click_label(editor.upcast_ref(), "Send"));
+    wait_for(|| !chat.busy());
+    let request = requests.recv().unwrap();
+    assert!(
+        !request
+            .iter()
+            .any(|m| m.contains("First") || m.starts_with("Reply"))
+    );
+    assert_eq!(texts(), ["Only", "Reply 4"]);
+    assert!(has_label(page, "2 / 2"));
+    assert_eq!(named(page, "Previous version").len(), 1);
+
+    named(page, "Previous version")[0].emit_clicked();
+    assert_eq!(texts(), ["First", "Reply 1", "Second, edited", "Reply 3"]);
+    assert!(has_label(page, "1 / 2") && has_label(page, "2 / 2"));
+    let previous = named(page, "Previous version");
+    assert_eq!(previous.len(), 2);
+    previous[1].emit_clicked();
+    assert_eq!(texts(), ["First", "Reply 1", "Second", "Reply 2"]);
+    assert!(has_label(page, "Reply 2"));
+    assert!(!has_label(page, "Reply 3"));
+    assert_no_tooltips(app.ui.window.upcast_ref());
+}
+
+/// Answers each chat request with "Reply N" and sends the test its messages.
+fn echo_server(server: std::net::TcpListener, sent: std::sync::mpsc::Sender<Vec<String>>) {
+    use serde_json::{Value, json};
+    use std::io::{BufRead, BufReader, Read, Write};
+    let mut replies = 0;
+    for conn in server.incoming() {
+        let mut conn = conn.unwrap();
+        let mut reader = BufReader::new(&mut conn);
+        let (mut len, mut discovery) = (0, false);
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line.trim().is_empty() {
+                break;
+            }
+            discovery |= line.starts_with("GET /v1/models ");
+            if let Some(v) = line.to_lowercase().strip_prefix("content-length: ") {
+                len = v.trim().parse().unwrap()
+            }
+        }
+        let (kind, body) = if discovery {
+            (
+                "application/json",
+                json!({"data":[{"id":"main"}]}).to_string(),
+            )
+        } else {
+            let mut data = vec![0; len];
+            reader.read_exact(&mut data).unwrap();
+            let req: Value = serde_json::from_slice(&data).unwrap();
+            let messages = req["messages"].as_array().unwrap();
+            // The system prompt comes first; the rest is the conversation.
+            let contents = messages[1..]
+                .iter()
+                .map(|m| m["content"].as_str().unwrap_or_default().to_owned())
+                .collect();
+            replies += 1;
+            let msg = json!({"choices":[{"delta":{"content":format!("Reply {replies}")},"finish_reason":"stop"}]});
+            if sent.send(contents).is_err() {
+                return;
+            }
+            (
+                "text/event-stream",
+                format!("data: {msg}\n\ndata: [DONE]\n\n"),
+            )
+        };
+        write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+    }
 }
 
 fn custom_panels(app: &Rc<App>) {

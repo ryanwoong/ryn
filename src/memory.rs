@@ -58,12 +58,14 @@ impl History {
             })
             .collect())
     }
-    pub fn context(&self, id: &str, budget: usize) -> Result<Vec<Value>> {
+    /// Recent messages before `before`, newest first until `budget` runs out,
+    /// returned oldest first.
+    pub fn context(&self, id: &str, budget: usize, before: i64) -> Result<Vec<Value>> {
         let mut remaining = budget;
         let mut out = Vec::new();
         let rows=self.0.query(
-            "SELECT role,substr(body,1,?2) FROM messages WHERE chat_id=?1 ORDER BY position DESC LIMIT 64",
-            &[id,&budget.to_string()])?;
+            "SELECT role,substr(body,1,?2) FROM messages WHERE chat_id=?1 AND position<?3 ORDER BY position DESC LIMIT 64",
+            &[id,&budget.to_string(),&before.to_string()])?;
         for row in rows {
             let text = clip(&row[1], remaining);
             remaining = remaining.saturating_sub(text.chars().count() + 16);
@@ -273,7 +275,7 @@ mod tests {
             .collect::<Vec<_>>();
         db.store(&chat, &messages).unwrap();
         assert_eq!(db.recent("id", 51, 20).unwrap()[0].position, 31);
-        let short = db.context("id", 80).unwrap();
+        let short = db.context("id", 80, i64::MAX).unwrap();
         assert!(
             short.len() < 4
                 && short.last().unwrap()["content"]

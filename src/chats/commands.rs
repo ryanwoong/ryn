@@ -201,17 +201,37 @@ impl Picker {
             c.agent.borrow().kind,
             self.selected.borrow().as_ref(),
         );
-        if let Some(req) = &request
-            && let Some((_, _, section)) = LOCAL.iter().find(|(name, _, _)| *name == req.name)
-        {
-            if *section == Section::Orchestrator && c.id != MAIN {
-                app.open_workspace_settings(Section::Projects, &c.scope());
-            } else {
-                app.open_workspace_settings(*section, "");
-            }
-            return Ok(());
+        send(app, c, message, request, None)
+    }
+    /// Sends an edited version of your message at `position`. A command in
+    /// it runs as it would from the composer.
+    pub fn resend(app: &Rc<App>, c: &Rc<Chat>, position: i64, message: String) -> Result<()> {
+        let request = Request::parse(&message, c.agent.borrow().kind, None);
+        send(app, c, message, request, Some(position))
+    }
+}
+
+/// Opens the settings a ryn command names, or sends the message.
+fn send(
+    app: &Rc<App>,
+    c: &Rc<Chat>,
+    message: String,
+    request: Option<Request>,
+    edit: Option<i64>,
+) -> Result<()> {
+    if let Some(req) = &request
+        && let Some((_, _, section)) = LOCAL.iter().find(|(name, _, _)| *name == req.name)
+    {
+        if *section == Section::Orchestrator && c.id != MAIN {
+            app.open_workspace_settings(Section::Projects, &c.scope());
+        } else {
+            app.open_workspace_settings(*section, "");
         }
-        app.ask(c, message, request)
+        return Ok(());
+    }
+    match edit {
+        Some(position) => app.edit(c, position, message, request),
+        None => app.ask(c, message, request),
     }
 }
 

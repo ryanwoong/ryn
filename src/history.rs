@@ -137,6 +137,7 @@ impl History {
             &[],
         )?;
         crate::memory::install(&db)?;
+        crate::branches::install(&db)?;
         Ok(Self(db))
     }
 

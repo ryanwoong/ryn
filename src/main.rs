@@ -1,5 +1,6 @@
 mod agents;
 mod archive;
+mod branches;
 mod capture;
 mod chats;
 mod clamp;

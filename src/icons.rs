@@ -13,6 +13,7 @@ pub enum Icon {
     Moon,
     Settings,
     Chevron,
+    ChevronLeft,
     ChevronRight,
     Sun,
     Folder,
@@ -120,10 +121,13 @@ fn paint(shape: Icon, c: &Context, size: i32) {
             }
             c.close_path();
         }
-        Chevron | ChevronRight => {
+        Chevron | ChevronLeft | ChevronRight => {
             if matches!(shape, ChevronRight) {
                 c.translate(0., 24.);
                 c.rotate(-PI / 2.);
+            } else if matches!(shape, ChevronLeft) {
+                c.translate(24., 0.);
+                c.rotate(PI / 2.);
             }
             line(6., 9., 12., 15.);
             c.line_to(18., 9.);

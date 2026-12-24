@@ -887,6 +887,49 @@ window.ryn decoration {
 .ryn .message-actions {
   margin-top: -2px;
 }
+.ryn .message-tool {
+  min-width: 28px;
+  min-height: 28px;
+}
+.ryn .message-tool:disabled {
+  opacity: 0.35;
+}
+/* Copy and edit show while the pointer is over their message. */
+.ryn .message-tools {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.ryn .message-tools.shown {
+  opacity: 1;
+}
+.ryn .message-version {
+  margin: 0 1px;
+  font-size: 12px;
+  font-feature-settings: "tnum";
+  color: @ryn_muted;
+}
+/* Editing your message in place: a card like the composer. */
+.ryn .message-user.editing {
+  margin-left: 0;
+}
+.ryn .message-editor {
+  padding: 4px;
+  background: @ryn_card;
+  border: 1px solid @ryn_card_border;
+  border-radius: 18px;
+}
+.ryn .message-editor .prompt,
+.ryn .message-editor .prompt text,
+.ryn .message-editor scrolledwindow {
+  background: transparent;
+}
+.ryn .message-editor.selected {
+  border-color: @ryn_selection_edge;
+  box-shadow: 0 0 0 3px alpha(@ryn_primary, 0.09);
+}
+.ryn .message-editor .actions {
+  padding: 0 6px 6px;
+}
 
 /* No fade at the ends of the transcript or other scrolled areas. */
 .ryn scrolledwindow overshoot,
@@ -954,13 +997,16 @@ window.ryn decoration {
   min-height: 26px;
   border-radius: 6px;
 }
-.ryn .md-copy .glyph {
+.ryn .md-copy .glyph,
+.ryn .message-tool .glyph {
   color: @ryn_muted;
 }
-.ryn .md-copy:hover {
+.ryn .md-copy:hover,
+.ryn .message-tool:hover {
   background: @ryn_hover;
 }
-.ryn .md-copy:hover .glyph {
+.ryn .md-copy:hover .glyph,
+.ryn .message-tool:hover .glyph {
   color: @ryn_link;
 }
 .ryn .md-code-text {

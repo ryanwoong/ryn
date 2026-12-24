@@ -5,7 +5,9 @@ mod selector;
 mod thinking;
 use crate::view::Describe;
 use crate::{
-    App, highlight,
+    App,
+    branches::Versions,
+    highlight,
     history::{self, History, Message},
     icons::{self, Icon, icon},
     profile::{Agent, Profile},
@@ -35,6 +37,19 @@ struct Live {
     queued: bool,
 }
 
+/// Where the transcript keeps its place while its messages are rebuilt.
+#[derive(Clone, Copy)]
+enum Anchor {
+    /// This far above the end, as when earlier messages load above.
+    End(f64),
+    /// This far from the top, as when another version of a message is shown.
+    Top(f64),
+}
+
+/// Edits your message at a position, or shows another version of it.
+type EditMessage = Rc<dyn Fn(i64, String)>;
+type ShowVersion = Rc<dyn Fn(i64, usize)>;
+
 pub struct Chat {
     pub id: String,
     pub folder: Option<PathBuf>,
@@ -59,8 +74,12 @@ pub struct Chat {
     unread: std::cell::Cell<bool>,
     transcript: gtk::Box,
     follow: std::cell::Cell<bool>,
-    anchor: std::cell::Cell<Option<f64>>,
+    anchor: std::cell::Cell<Option<Anchor>>,
     live: RefCell<Option<Live>>,
+    /// The edit buttons and version switchers in the transcript.
+    controls: RefCell<Vec<gtk::Widget>>,
+    edit: RefCell<Option<EditMessage>>,
+    show_version: RefCell<Option<ShowVersion>>,
     older: gtk::Button,
     first: std::cell::Cell<i64>,
 
@@ -173,6 +192,9 @@ impl Chat {
         self.cancel.set_visible(busy);
         self.send.set_visible(!busy);
         self.set_working(busy);
+        for control in self.controls.borrow().iter() {
+            control.set_sensitive(!busy);
+        }
         self.show_status(if busy { "Working…" } else { "Ready" });
     }
     fn draft(&self) -> glib::GString {
@@ -188,28 +210,49 @@ impl Chat {
             &buffer.iter_at_offset(previous.entry.buffer().unwrap().cursor_position()),
         );
     }
-    /// Adds one message bubble at `index`, or at the end.
+    /// Adds one message bubble at `index`, or at the end. A saved message,
+    /// at `position`, can be edited if it is yours, and its `versions` shown.
     fn bubble(
         &self,
         role: &str,
         text: &str,
         index: Option<i32>,
         chain: Option<&chain::Chain>,
+        position: Option<i64>,
+        versions: Option<Versions>,
     ) -> gtk::Box {
-        let (row, body) = message(role, text, &self.agent.borrow().name, chain);
-        self.transcript.add(&row);
-        if let Some(index) = index {
-            self.transcript.reorder_child(&row, index);
+        let mut controls = Controls::default();
+        if let Some(position) = position {
+            if let Some(edit) = self.edit.borrow().clone() {
+                controls.edit = Some(Rc::new(move |text| edit(position, text)));
+            }
+            if let Some(show) = self.show_version.borrow().clone()
+                && let Some(versions) = versions
+            {
+                controls.versions = Some((versions, Rc::new(move |n| show(position, n))));
+            }
         }
-        row.show_all();
-        body
+        let bubble = message(role, text, &self.agent.borrow().name, chain, controls);
+        self.transcript.add(&bubble.row);
+        if let Some(index) = index {
+            self.transcript.reorder_child(&bubble.row, index);
+        }
+        bubble.row.show_all();
+        for control in &bubble.controls {
+            control.set_sensitive(!self.busy());
+        }
+        self.controls.borrow_mut().extend(bubble.controls);
+        bubble.body
     }
-    /// Shows the user's message and an empty reply that `stream` fills in.
-    fn begin(&self, message: &str) {
+    /// Shows the user's message, unless it is already `shown`, and an empty
+    /// reply that `stream` fills in.
+    fn begin(&self, message: &str, shown: bool) {
         self.follow.set(true);
-        self.bubble("user", message, None, None);
+        if !shown {
+            self.bubble("user", message, None, None, None, None);
+        }
         let chain = chain::Chain::live();
-        let body = self.bubble("assistant", "", None, Some(&chain));
+        let body = self.bubble("assistant", "", None, Some(&chain), None, None);
         let content = gtk::Box::new(Vertical, 8);
         content.set_no_show_all(true);
         body.add(&content);
@@ -278,12 +321,32 @@ impl Chat {
         chain.json()
     }
     fn notice(&self, text: &str) {
-        self.bubble("error", text, None, None);
+        self.bubble("error", text, None, None, None, None);
     }
+    /// Shows the newest 40 messages, or the 40 before `before` above those
+    /// already shown.
     fn render(&self, db: &History, before: i64) -> Result<()> {
-        let rows = db.recent(&self.id, before, 40)?;
+        self.show_messages(db, before, 40)
+    }
+    /// Rebuilds the transcript from the first message shown on, keeping the
+    /// reader's place, as after showing another version of a message.
+    fn rerender(&self, db: &History) -> Result<()> {
+        let value = self.scroll_adjustment().value();
+        let last = db
+            .recent(&self.id, i64::MAX, 1)?
+            .first()
+            .map_or(0, |m| m.position);
+        let count = (last - self.first.get() + 1).max(40) as usize;
+        self.show_messages(db, i64::MAX, count)?;
+        self.follow.set(false);
+        self.anchor.set(Some(Anchor::Top(value)));
+        Ok(())
+    }
+    fn show_messages(&self, db: &History, before: i64, count: usize) -> Result<()> {
+        let rows = db.recent(&self.id, before, count)?;
         if before == i64::MAX {
             self.live.take();
+            self.controls.borrow_mut().clear();
             for child in self.transcript.children() {
                 self.transcript.remove(&child);
             }
@@ -292,15 +355,23 @@ impl Chat {
             let adjustment = self.scroll_adjustment();
             self.follow.set(false);
             self.anchor
-                .set(Some(adjustment.upper() - adjustment.value()));
+                .set(Some(Anchor::End(adjustment.upper() - adjustment.value())));
         }
         let first = rows.first().map_or(0, |m| m.position);
         let chains = db.thinking(&self.id, first)?;
+        let versions = db.versions(&self.id)?;
         for (i, m) in rows.iter().enumerate() {
             let chain = chains
                 .get(&m.position)
                 .and_then(|json| chain::Chain::saved(json));
-            self.bubble(&m.role, &m.text, Some(i as i32), chain.as_deref());
+            self.bubble(
+                &m.role,
+                &m.text,
+                Some(i as i32),
+                chain.as_deref(),
+                Some(m.position),
+                versions.get(&m.position).copied(),
+            );
         }
         self.first.set(first);
         self.older.set_visible(first > 1);
@@ -315,7 +386,11 @@ impl Chat {
     }
     fn rename_authors(&self, name: &str) {
         for row in self.transcript.children() {
-            let Some(row) = row.downcast_ref::<gtk::Box>() else {
+            let Some(row) = row
+                .downcast_ref::<gtk::Bin>()
+                .and_then(|row| row.child())
+                .and_downcast::<gtk::Box>()
+            else {
                 continue;
             };
             for child in row.children() {
@@ -328,15 +403,38 @@ impl Chat {
         }
     }
 }
-/// Builds one chat bubble row and returns it with the bubble's body.
+/// Shows the version of a message numbered from 1.
+pub type Pick = Rc<dyn Fn(usize)>;
+
+/// What you can do with a saved message besides copying it.
+#[derive(Default)]
+pub struct Controls {
+    /// Sends an edited version of your message in its place. On success the
+    /// chat shows the new version; otherwise it reports why and the draft stays.
+    pub edit: Option<Rc<dyn Fn(String)>>,
+    /// Which version of your message is shown, and how to show another.
+    pub versions: Option<(Versions, Pick)>,
+}
+
+/// One message in the transcript.
+pub struct Bubble {
+    pub row: gtk::EventBox,
+    pub body: gtk::Box,
+    /// Controls that a running turn turns off: edit and the version switcher.
+    pub controls: Vec<gtk::Widget>,
+}
+
+/// Builds one chat bubble row with its body.
 /// Assistant replies render as markdown; user text is shown as typed.
 /// A reply's thinking `chain`, if any, sits between its author and answer.
+/// Saved replies and your own messages get icons that show on hover.
 pub fn message(
     role: &str,
     text: &str,
     author: &str,
     chain: Option<&chain::Chain>,
-) -> (gtk::Box, gtk::Box) {
+    controls: Controls,
+) -> Bubble {
     let text = text.replace('\0', "�");
     let kind = match role {
         "user" if text.starts_with("[Ryn event]") => "event",
@@ -344,18 +442,22 @@ pub fn message(
         "error" => "error",
         _ => "assistant",
     };
-    let row = styled(gtk::Box::new(Vertical, 4), "message");
-    row.style_context().add_class(&format!("message-{kind}"));
-    row.set_halign(match kind {
+    // The event box sees the pointer, so the icons can show on hover.
+    let row = gtk::EventBox::new();
+    let column = styled(gtk::Box::new(Vertical, 4), "message");
+    column.style_context().add_class(&format!("message-{kind}"));
+    row.add(&column);
+    let align = match kind {
         "user" => gtk::Align::End,
         "event" => gtk::Align::Center,
         "error" => gtk::Align::Start,
         _ => gtk::Align::Fill,
-    });
+    };
+    row.set_halign(align);
     if kind == "assistant" {
-        row.add(&label(author, "message-author"));
+        column.add(&label(author, "message-author"));
         if let Some(chain) = chain {
-            row.add(&chain.root);
+            column.add(&chain.root);
         }
     }
     let body = styled(gtk::Box::new(Vertical, 8), "message-bubble");
@@ -368,19 +470,186 @@ pub fn message(
             body.add(&note);
         }
     }
-    row.add(&body);
-    // Saved replies and your own messages can be copied whole, as written.
+    column.add(&body);
+    let mut disabled = Vec::new();
     if matches!(kind, "assistant" | "user") && !text.trim().is_empty() {
-        let actions = styled(gtk::Box::new(Horizontal, 0), "message-actions");
-        actions.set_halign(if kind == "user" {
+        let bar = styled(gtk::Box::new(Horizontal, 2), "message-actions");
+        bar.set_halign(if kind == "user" {
             gtk::Align::End
         } else {
             gtk::Align::Start
         });
-        actions.add(&markdown::copy_button(&text, "Copy message"));
-        row.add(&actions);
+        let tools = styled(gtk::Box::new(Horizontal, 0), "message-tools");
+        tools.add(&styled(
+            markdown::copy_button(&text, "Copy message"),
+            "message-tool",
+        ));
+        if kind == "user"
+            && let Some(send) = controls.edit
+        {
+            let edit = message_tool(Icon::Edit, "Edit message");
+            edit.connect_clicked(
+                clone!(@weak row, @weak column, @weak body, @weak bar, @strong text => move |_| {
+                    open_editor(&row, &column, &body, &bar, &text, align, send.clone());
+                }),
+            );
+            tools.add(&edit);
+            disabled.push(edit.upcast());
+        }
+        bar.add(&tools);
+        if kind == "user"
+            && let Some((versions, show)) = controls.versions
+        {
+            let switcher = switcher(versions, show);
+            bar.add(&switcher);
+            disabled.push(switcher.upcast());
+        }
+        show_on_hover(&row, &tools);
+        column.add(&bar);
     }
-    (row, body)
+    Bubble {
+        row,
+        body,
+        controls: disabled,
+    }
+}
+
+fn message_tool(shape: Icon, name: &str) -> gtk::Button {
+    let button = button("message-tool", &icon(shape, 15));
+    crate::view::name(&button, name);
+    button.set_focus_on_click(false);
+    button
+}
+
+/// Shows `tools` while the pointer is over `row` or one of them has focus.
+fn show_on_hover(row: &gtk::EventBox, tools: &gtk::Box) {
+    let hovered = Rc::new(std::cell::Cell::new(false));
+    let update = Rc::new(clone!(@weak tools, @strong hovered => move || {
+        let shown = hovered.get() || tools.focus_child().is_some();
+        let style = tools.style_context();
+        if shown {
+            style.add_class("shown");
+        } else {
+            style.remove_class("shown");
+        }
+    }));
+    row.connect_enter_notify_event(clone!(@strong hovered, @strong update => move |_, _| {
+        hovered.set(true);
+        update();
+        glib::Propagation::Proceed
+    }));
+    row.connect_leave_notify_event(clone!(@strong hovered, @strong update => move |_, event| {
+        // Moving onto a child, such as a reply's text or a button, stays inside.
+        if event.detail() != gtk::gdk::NotifyType::Inferior {
+            hovered.set(false);
+            update();
+        }
+        glib::Propagation::Proceed
+    }));
+    tools.connect_set_focus_child(move |_, _| update());
+}
+
+/// The ‹ 2 / 3 › control under a message you edited.
+fn switcher(versions: Versions, show: Pick) -> gtk::Box {
+    let row = styled(gtk::Box::new(Horizontal, 0), "message-versions");
+    let previous = message_tool(Icon::ChevronLeft, "Previous version");
+    let count = label(
+        &format!("{} / {}", versions.shown, versions.count),
+        "message-version",
+    );
+    let next = message_tool(Icon::ChevronRight, "Next version");
+    previous.set_sensitive(versions.shown > 1);
+    next.set_sensitive(versions.shown < versions.count);
+    let shown = versions.shown;
+    previous.connect_clicked(clone!(@strong show => move |_| show(shown - 1)));
+    next.connect_clicked(move |_| show(shown + 1));
+    row.add(&previous);
+    row.add(&count);
+    row.add(&next);
+    if let Some(accessible) = row.accessible() {
+        accessible.set_name(&format!("Version {} of {}", versions.shown, versions.count));
+    }
+    row
+}
+
+/// Swaps your message for a text box holding it, with Cancel and Send.
+fn open_editor(
+    row: &gtk::EventBox,
+    column: &gtk::Box,
+    body: &gtk::Box,
+    bar: &gtk::Box,
+    text: &str,
+    align: gtk::Align,
+    send: Rc<dyn Fn(String)>,
+) {
+    let editor = styled(gtk::Box::new(Vertical, 2), "message-editor");
+    let (scroll, entry) = text_area(48);
+    entry.style_context().add_class("prompt");
+    scroll.set_max_content_height(320);
+    scroll.set_propagate_natural_height(true);
+    let buffer = entry.buffer().unwrap();
+    buffer.set_text(text);
+    editor.add(&scroll);
+    let actions = styled(gtk::Box::new(Horizontal, 6), "actions");
+    actions.set_halign(gtk::Align::End);
+    let cancel = button("cancel", &gtk::Label::new(Some("Cancel")));
+    let save = button("start", &gtk::Label::new(Some("Send")));
+    actions.add(&cancel);
+    actions.add(&save);
+    editor.add(&actions);
+    // Kept hidden even if the page is shown again as a whole.
+    for hidden in [body.upcast_ref::<gtk::Widget>(), bar.upcast_ref()] {
+        hidden.set_no_show_all(true);
+        hidden.hide();
+    }
+    row.set_halign(gtk::Align::Fill);
+    column.style_context().add_class("editing");
+    column.add(&editor);
+    editor.show_all();
+    let close = Rc::new(
+        clone!(@weak row, @weak column, @weak body, @weak bar, @weak editor => move || {
+            column.remove(&editor);
+            column.style_context().remove_class("editing");
+            for hidden in [body.upcast_ref::<gtk::Widget>(), bar.upcast_ref()] {
+                hidden.set_no_show_all(false);
+                hidden.show();
+            }
+            row.set_halign(align);
+        }),
+    );
+    cancel.connect_clicked(clone!(@strong close => move |_| close()));
+    buffer.connect_changed(clone!(@weak save => move |buf| {
+        let text = buf.text(&buf.start_iter(), &buf.end_iter(), false).unwrap_or_default();
+        save.set_sensitive(!text.trim().is_empty());
+    }));
+    save.connect_clicked(clone!(@weak buffer => move |_| {
+        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).unwrap_or_default();
+        if text.trim().is_empty() {
+            return;
+        }
+        send(text.to_string());
+    }));
+    entry.connect_key_press_event(clone!(@weak save, @strong close => @default-return glib::Propagation::Proceed, move |_, event| {
+        use gtk::gdk::keys::constants as key;
+        if event.keyval() == key::Escape {
+            close();
+            return glib::Propagation::Stop;
+        }
+        if event.keyval() == key::Return
+            && !event.state().contains(gtk::gdk::ModifierType::SHIFT_MASK)
+        {
+            if save.is_sensitive() {
+                save.emit_clicked();
+            }
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    }));
+    entry.connect_has_focus_notify(clone!(@weak editor => move |entry| {
+        highlight(&editor, entry.has_focus());
+    }));
+    entry.grab_focus();
+    buffer.place_cursor(&buffer.end_iter());
 }
 /// The dot beside a sidebar chat whose reply you haven't opened.
 fn unread_dot() -> gtk::DrawingArea {
@@ -771,6 +1040,9 @@ impl App {
             follow: std::cell::Cell::new(true),
             anchor: Default::default(),
             live: Default::default(),
+            controls: Default::default(),
+            edit: Default::default(),
+            show_version: Default::default(),
             older: older.clone(),
             first: Default::default(),
             picker,
@@ -785,6 +1057,21 @@ impl App {
             .connect_label_notify(clone!(@weak c => move |_| c.name_sidebar_row()));
         c.update_profile_name();
         c.set_unread(unread);
+        let app = self;
+        c.edit.replace(Some(Rc::new(
+            clone!(@weak app, @weak c => move |position, text| {
+                if let Err(e) = Picker::resend(&app, &c, position, text) {
+                    app.error(&e)
+                }
+            }),
+        )));
+        c.show_version.replace(Some(Rc::new(
+            clone!(@weak app, @weak c => move |position, shown| {
+                if let Err(e) = app.show_version(&c, position, shown) {
+                    app.error(&e)
+                }
+            }),
+        )));
         let adjustment = scroll.vadjustment();
         adjustment.connect_value_changed(clone!(@weak c => move |a| {
             if c.anchor.get().is_none() {
@@ -792,14 +1079,16 @@ impl App {
             }
         }));
         adjustment.connect_changed(clone!(@weak c => move |a| {
-            if let Some(offset) = c.anchor.take() {
-                a.set_value(a.upper() - offset);
+            if let Some(anchor) = c.anchor.take() {
+                a.set_value(match anchor {
+                    Anchor::End(offset) => a.upper() - offset,
+                    Anchor::Top(value) => value,
+                });
             } else if c.follow.get() {
                 a.set_value(a.upper() - a.page_size());
             }
         }));
         c.render(&db, i64::MAX)?;
-        let app = self;
         older.connect_clicked(clone!(@weak app, @weak c => move |_| {
             if let Err(e) = History::open(&app.data).and_then(|db| c.render(&db, c.first.get())) {
                 app.error(&e)
@@ -996,14 +1285,49 @@ impl App {
         message: String,
         command: Option<crate::skills::Request>,
     ) -> Result<()> {
-        self.turn(c, message, false, command)
+        self.turn(c, message, false, command, None)
     }
+    /// Sends `message` in place of your message at `position`, keeping the
+    /// conversation from there on as an earlier version.
+    pub fn edit(
+        self: &Rc<Self>,
+        c: &Rc<Chat>,
+        position: i64,
+        message: String,
+        command: Option<crate::skills::Request>,
+    ) -> Result<()> {
+        self.turn(c, message, false, command, Some(position))
+    }
+    /// Shows version `shown` of your message at `position` and what followed it.
+    pub fn show_version(self: &Rc<Self>, c: &Rc<Chat>, position: i64, shown: usize) -> Result<()> {
+        if c.busy() {
+            return Err("Wait for this turn to finish.".into());
+        }
+        let db = History::open(&self.data)?;
+        db.show_version(&c.id, position, shown)?;
+        if position == 1 {
+            self.refresh_subject(c, &db)?;
+        }
+        c.rerender(&db)
+    }
+    /// Names an untitled chat for its first message, which an edit can change.
+    fn refresh_subject(&self, c: &Chat, db: &History) -> Result<()> {
+        c.subject.replace(db.subject(&c.id)?);
+        c.update_profile_name();
+        if c.folder.is_some() && self.ui.pages.visible_child().as_ref() == Some(c.page.upcast_ref())
+        {
+            self.ui.page_title.set_text(&c.sidebar_name.text());
+        }
+        Ok(())
+    }
+    /// Sends `message` as a new turn, or as an `edit` of your message there.
     fn turn(
         self: &Rc<Self>,
         c: &Rc<Chat>,
         message: String,
         reporting: bool,
         command: Option<crate::skills::Request>,
+        edit: Option<i64>,
     ) -> Result<()> {
         if c.busy() {
             return Err("A turn is already running.".into());
@@ -1031,7 +1355,7 @@ impl App {
             if visible {
                 self.focus_chat(&chat);
             }
-            return self.turn(&chat, message, reporting, command);
+            return self.turn(&chat, message, reporting, command, edit);
         }
         if agent.kind == Profile::Native && !w.providers.contains_key(&agent.options.provider) {
             return Err("Check the native profile’s provider.".into());
@@ -1065,20 +1389,32 @@ impl App {
                 ))
             }
         }
+        // An edit saves the old conversation from that message on as a version
+        // and starts a new agent session from the messages before it.
+        if let Some(position) = edit {
+            db.edit(&c.id, position, &message)?;
+            if position == 1 {
+                self.refresh_subject(c, &db)?;
+            }
+            c.render(&db, i64::MAX)?;
+        }
         let remote = db
             .binding(&c.id)?
             .filter(|r| r.agent == agent.id && r.model == agent.options.model)
             .map(|r| r.remote)
             .unwrap_or_default();
+        let pos = match edit {
+            Some(position) => position,
+            None => db
+                .recent(&c.id, i64::MAX, 1)?
+                .first()
+                .map_or(1, |m| m.position + 1),
+        };
         let history = if remote.is_empty() {
-            db.context(&c.id, w.recent)?
+            db.context(&c.id, w.recent, pos)?
         } else {
             vec![]
         };
-        let pos = db
-            .recent(&c.id, i64::MAX, 1)?
-            .first()
-            .map_or(1, |m| m.position + 1);
         let mut tools = tools::catalog(&w, &agent, main, memory);
         if reporting {
             w.permissions
@@ -1091,14 +1427,16 @@ impl App {
             profile: agent.name.clone(),
             native_id: remote.clone(),
         };
-        db.store(
-            &record,
-            &[Message {
-                position: pos,
-                role: "user".into(),
-                text: message.clone(),
-            }],
-        )?;
+        if edit.is_none() {
+            db.store(
+                &record,
+                &[Message {
+                    position: pos,
+                    role: "user".into(),
+                    text: message.clone(),
+                }],
+            )?;
+        }
         db.0.query(
             "INSERT INTO ryn_runs(chat,agent,model,effort,remote,delegated,state) VALUES(?,?,?,?,?,?,'Working')
              ON CONFLICT(chat) DO UPDATE SET agent=excluded.agent, model=excluded.model,
@@ -1123,7 +1461,7 @@ impl App {
         let (cancel, stop) = oneshot::channel();
         c.running.replace(Some(cancel));
         c.lock(true);
-        c.begin(&message);
+        c.begin(&message, edit.is_some());
         let summarize = memory && w.summaries;
         Turn {
             limits: c.selector.limits(&agent.options.model),
@@ -1187,7 +1525,7 @@ impl App {
                 }
                 if !c.pending.borrow().is_empty() {
                     let msg = c.pending.take().join("\n");
-                    if let Err(e) = app.turn(&c, msg, true, None) {
+                    if let Err(e) = app.turn(&c, msg, true, None, None) {
                         c.show_status(&e)
                     }
                 }
@@ -1299,7 +1637,7 @@ impl App {
                     if parent.busy() {
                         parent.pending.borrow_mut().push(notice)
                     } else {
-                        self.turn(&parent, notice, true, None)?
+                        self.turn(&parent, notice, true, None, None)?
                     }
                 }
             }
