@@ -26,10 +26,15 @@ fn find_widget<T: IsA<gtk::Widget>>(widget: &gtk::Widget) -> Option<T> {
         .find_map(find_widget::<T>)
 }
 
+/// Whether a label, or a text view such as a reply's prose, shows `text`.
 fn has_label(widget: &gtk::Widget, text: &str) -> bool {
     widget
         .downcast_ref::<gtk::Label>()
         .is_some_and(|label| label.text() == text)
+        || widget
+            .downcast_ref::<gtk::TextView>()
+            .and_then(|view| view.buffer())
+            .is_some_and(|b| b.text(&b.start_iter(), &b.end_iter(), true).as_deref() == Some(text))
         || widget
             .downcast_ref::<gtk::Container>()
             .is_some_and(|c| c.children().iter().any(|child| has_label(child, text)))

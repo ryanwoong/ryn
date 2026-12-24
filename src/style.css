@@ -866,9 +866,23 @@ window.ryn decoration {
 }
 /* The global selection sets white text for its solid purple; this lighter
    tint needs the normal text color to stay readable. */
-.ryn .message-bubble label selection {
+.ryn .message-bubble label selection,
+.ryn .md-text text selection {
   background: alpha(@ryn_focus, 0.35);
   color: @ryn_text;
+}
+/* Reply prose is a read-only text view: it takes the bubble's text color
+   and leaves the background to the transcript. */
+.ryn textview.md-text,
+.ryn .md-text text {
+  background: transparent;
+  color: @ryn_text;
+}
+.ryn .chain-steps .md-text text {
+  color: @ryn_subtitle;
+}
+.ryn .chain-steps textview.md-text {
+  font-size: 14px;
 }
 
 /* No fade at the ends of the transcript or other scrolled areas. */
