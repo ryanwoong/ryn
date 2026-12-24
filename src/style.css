@@ -827,9 +827,42 @@ window.ryn decoration {
   color: @ryn_muted;
   font-size: 12px;
 }
-.ryn .message-typing {
+.ryn .chain-header {
+  padding: 3px 10px 3px 4px;
+  border-radius: 999px;
+}
+.ryn .chain-header:hover {
+  background: @ryn_hover;
+}
+.ryn .chain-header .thinking-text,
+.ryn .chain-header .glyph {
   color: @ryn_muted;
-  font-weight: 700;
+}
+.ryn .chain-steps {
+  margin: 6px 0 8px 12px;
+  padding-left: 16px;
+  border-left: 2px solid @ryn_divider;
+}
+.ryn .chain-steps label,
+.ryn .chain-steps .md-h1,
+.ryn .chain-steps .md-h2,
+.ryn .chain-steps .md-h3,
+.ryn .chain-steps .md-h4 {
+  color: @ryn_subtitle;
+  font-size: 14px;
+}
+.ryn .chain-steps .chain-tool-text {
+  color: @ryn_muted;
+  font-size: 13px;
+}
+.ryn .chain-steps .chain-dot {
+  color: @ryn_card_edge;
+  font-size: 8px;
+}
+.ryn .thinking-text {
+  color: @ryn_link;
+  font-size: 13px;
+  font-weight: 600;
 }
 .ryn .message-bubble label selection {
   background: alpha(@ryn_focus, 0.35);

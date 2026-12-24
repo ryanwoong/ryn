@@ -109,6 +109,14 @@ impl History {
             )",
             &[],
         )?;
+        db.query(
+            "CREATE TABLE IF NOT EXISTS message_thinking (
+                chat_id TEXT NOT NULL, position INTEGER NOT NULL, chain TEXT NOT NULL,
+                PRIMARY KEY(chat_id, position),
+                FOREIGN KEY(chat_id, position) REFERENCES messages(chat_id, position) ON DELETE CASCADE
+            ) WITHOUT ROWID",
+            &[],
+        )?;
         crate::memory::install(&db)?;
         Ok(Self(db))
     }
@@ -159,6 +167,38 @@ impl History {
             let _ = db.query("ROLLBACK", &[]);
         }
         result
+    }
+
+    /// Saves the reasoning and tool steps behind an assistant message.
+    pub fn save_thinking(&self, chat: &str, position: i64, chain: &str) -> Result<(), String> {
+        self.0.query(
+            "INSERT INTO message_thinking(chat_id,position,chain) VALUES(?,?,?)
+             ON CONFLICT(chat_id,position) DO UPDATE SET chain=excluded.chain",
+            &[chat, &position.to_string(), chain],
+        )?;
+        Ok(())
+    }
+
+    /// The saved thinking chains of a chat's messages from `first` on.
+    pub fn thinking(
+        &self,
+        chat: &str,
+        first: i64,
+    ) -> Result<std::collections::HashMap<i64, String>, String> {
+        self.0
+            .query(
+                "SELECT position,chain FROM message_thinking WHERE chat_id=? AND position>=?",
+                &[chat, &first.to_string()],
+            )?
+            .into_iter()
+            .map(|mut row| {
+                let chain = row.pop().unwrap_or_default();
+                Ok((
+                    row[0].parse().map_err(|_| "Invalid message position")?,
+                    chain,
+                ))
+            })
+            .collect()
     }
 
     pub fn title(&self, id: &str) -> Result<Option<String>, String> {
@@ -250,6 +290,43 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thinking_chains_are_kept_per_message_and_go_with_the_chat() {
+        let root = tempfile::tempdir().unwrap();
+        let db = History::open(root.path()).unwrap();
+        let chat = Chat {
+            id: "chat".into(),
+            folder: "/project".into(),
+            profile: "Native".into(),
+            native_id: String::new(),
+        };
+        let message = |position, role: &str| Message {
+            position,
+            role: role.into(),
+            text: "text".into(),
+        };
+        db.store(
+            &chat,
+            &[
+                message(1, "user"),
+                message(2, "assistant"),
+                message(4, "assistant"),
+            ],
+        )
+        .unwrap();
+        assert!(db.save_thinking("chat", 3, "{}").is_err());
+        db.save_thinking("chat", 2, "first").unwrap();
+        db.save_thinking("chat", 2, "second").unwrap();
+        db.save_thinking("chat", 4, "later").unwrap();
+        let chains = db.thinking("chat", 1).unwrap();
+        assert_eq!(chains.len(), 2);
+        assert_eq!(chains[&2], "second");
+        assert_eq!(db.thinking("chat", 3).unwrap().len(), 1);
+        db.0.query("DELETE FROM chats WHERE id='chat'", &[])
+            .unwrap();
+        assert!(db.thinking("chat", 1).unwrap().is_empty());
+    }
 
     #[test]
     fn only_explicit_archives_survive_restarts_as_archived() {

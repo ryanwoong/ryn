@@ -282,8 +282,19 @@ async fn claude(turn: &Turn, mut cmd: Command, server: Value, input: Value) -> R
                 });
             }
             "stream_event" => {
-                if let Some(delta) = v["event"]["delta"]["text"].as_str() {
+                let event = &v["event"];
+                if let Some(delta) = event["delta"]["text"].as_str() {
                     turn.events.send(Event::Delta(delta.into())).await?
+                } else if let Some(thinking) = event["delta"]["thinking"].as_str() {
+                    turn.events.send(Event::Thinking(thinking.into())).await?
+                } else if event["type"] == "content_block_start"
+                    && event["content_block"]["type"] == "tool_use"
+                {
+                    let name = event["content_block"]["name"].as_str().unwrap_or("a tool");
+                    let name = name.strip_prefix("mcp__ryn__").unwrap_or(name);
+                    turn.events
+                        .send(Event::Progress(format!("Using {name}")))
+                        .await?
                 }
             }
             "control_request" => {
@@ -352,6 +363,21 @@ async fn codex(turn: &Turn, cmd: Command, server: Value, input: Vec<Value>) -> R
                     turn.events.send(Event::Delta(s.into())).await?
                 }
             }
+            // OpenAI models share reasoning summaries; open models can send
+            // their raw reasoning text.
+            "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" => {
+                if let Some(s) = p["delta"].as_str() {
+                    turn.events.send(Event::Thinking(s.into())).await?
+                }
+            }
+            "item/reasoning/summaryPartAdded" => {
+                turn.events.send(Event::Thinking("\n\n".into())).await?
+            }
+            "item/started" => {
+                if let Some(step) = codex_step(&p["item"]) {
+                    turn.events.send(Event::Progress(step)).await?
+                }
+            }
             "item/completed" if p["item"]["type"] == "agentMessage" => {
                 if let Some(s) = p["item"]["text"].as_str() {
                     out.text = s.into()
@@ -399,6 +425,21 @@ async fn codex(turn: &Turn, cmd: Command, server: Value, input: Vec<Value>) -> R
     }
 }
 
+/// Names a Codex tool step for the thinking chain.
+fn codex_step(item: &Value) -> Option<String> {
+    let text = |key: &str| item[key].as_str().filter(|s| !s.is_empty());
+    Some(match item["type"].as_str()? {
+        "commandExecution" => format!("Running {}", text("command")?),
+        "mcpToolCall" | "dynamicToolCall" => format!("Using {}", text("tool")?),
+        "fileChange" => "Editing files".into(),
+        "webSearch" => match text("query") {
+            Some(query) => format!("Searching for {query}"),
+            None => "Searching the web".into(),
+        },
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -406,6 +447,25 @@ mod tests {
         profile::{Agent, Config},
         runtime::{Events, run},
     };
+
+    #[test]
+    fn codex_items_name_their_steps() {
+        let step = |item| codex_step(&item);
+        assert_eq!(
+            step(json!({"type":"commandExecution","command":"cargo test"})).as_deref(),
+            Some("Running cargo test")
+        );
+        assert_eq!(
+            step(json!({"type":"mcpToolCall","server":"ryn","tool":"ryn_files"})).as_deref(),
+            Some("Using ryn_files")
+        );
+        assert_eq!(
+            step(json!({"type":"webSearch","query":"gtk clamp"})).as_deref(),
+            Some("Searching for gtk clamp")
+        );
+        assert_eq!(step(json!({"type":"agentMessage","text":"hi"})), None);
+        assert_eq!(step(json!({"type":"reasoning"})), None);
+    }
 
     fn fixture(kind: Profile, script: &str, message: &str) -> Output {
         let temp = tempfile::tempdir().unwrap();

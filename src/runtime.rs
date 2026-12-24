@@ -38,6 +38,8 @@ pub struct Output {
 pub enum Event {
     Bridge(mcp::Activity),
     Delta(String),
+    /// Reasoning text, kept apart from the answer.
+    Thinking(String),
     Progress(String),
     Call(String, Value, oneshot::Sender<Result<Value>>),
     Approval(String, oneshot::Sender<bool>),

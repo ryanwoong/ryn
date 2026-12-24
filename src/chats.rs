@@ -1,6 +1,8 @@
+mod chain;
 mod commands;
 pub mod markdown;
 mod selector;
+mod thinking;
 use crate::{
     App, highlight,
     history::{self, History, Message},
@@ -24,7 +26,10 @@ use tokio::sync::oneshot;
 
 /// The assistant reply that is still streaming in.
 struct Live {
-    body: gtk::Box,
+    content: gtk::Box,
+    chain: Rc<chain::Chain>,
+    /// The mark at the foot of the reply while the answer is being written.
+    writing: thinking::Thinking,
     text: String,
     queued: bool,
 }
@@ -124,8 +129,14 @@ impl Chat {
         );
     }
     /// Adds one message bubble at `index`, or at the end.
-    fn bubble(&self, role: &str, text: &str, index: Option<i32>) -> gtk::Box {
-        let (row, body) = message(role, text, &self.agent.borrow().name);
+    fn bubble(
+        &self,
+        role: &str,
+        text: &str,
+        index: Option<i32>,
+        chain: Option<&chain::Chain>,
+    ) -> gtk::Box {
+        let (row, body) = message(role, text, &self.agent.borrow().name, chain);
         self.transcript.add(&row);
         if let Some(index) = index {
             self.transcript.reorder_child(&row, index);
@@ -136,12 +147,22 @@ impl Chat {
     /// Shows the user's message and an empty reply that `stream` fills in.
     fn begin(&self, message: &str) {
         self.follow.set(true);
-        self.bubble("user", message, None);
-        let body = self.bubble("assistant", "", None);
-        body.add(&label("…", "message-typing"));
-        body.show_all();
+        self.bubble("user", message, None, None);
+        let chain = chain::Chain::live();
+        let body = self.bubble("assistant", "", None, Some(&chain));
+        let content = gtk::Box::new(Vertical, 8);
+        content.set_no_show_all(true);
+        body.add(&content);
+        let writing = thinking::Thinking::new(22);
+        writing.row.show_all();
+        writing.set_text("");
+        writing.row.set_no_show_all(true);
+        writing.row.hide();
+        body.add(&writing.row);
         self.live.replace(Some(Live {
-            body,
+            content,
+            chain,
+            writing,
             text: String::new(),
             queued: false,
         }));
@@ -151,6 +172,8 @@ impl Chat {
         let mut live = self.live.borrow_mut();
         let Some(live) = live.as_mut() else { return };
         live.text.push_str(delta);
+        live.chain.settle();
+        live.writing.row.show();
         if std::mem::replace(&mut live.queued, true) {
             return;
         }
@@ -159,12 +182,35 @@ impl Chat {
             let Some(chat) = chat.upgrade() else { return };
             if let Some(live) = chat.live.borrow_mut().as_mut() {
                 live.queued = false;
-                markdown::render(&live.body, &live.text);
+                markdown::render(&live.content, &live.text);
+                live.content
+                    .set_visible(!live.content.children().is_empty());
             };
         });
     }
+    /// Names the step the assistant is on, such as a tool it is using.
+    fn progress(&self, text: &str) {
+        self.show_status(text);
+        if let Some(live) = self.live.borrow().as_ref() {
+            live.chain.tool(text);
+        }
+    }
+    /// Streams the model's reasoning into the reply's thinking chain.
+    fn think(&self, delta: &str) {
+        let chain = self.live.borrow().as_ref().map(|live| live.chain.clone());
+        if let Some(chain) = chain {
+            chain.think(delta);
+        }
+    }
+    /// The finished thinking chain of the live reply, ready to save.
+    fn chain(&self) -> Option<String> {
+        let live = self.live.borrow();
+        let chain = &live.as_ref()?.chain;
+        chain.settle();
+        chain.json()
+    }
     fn notice(&self, text: &str) {
-        self.bubble("error", text, None);
+        self.bubble("error", text, None, None);
     }
     fn render(&self, db: &History, before: i64) -> Result<()> {
         let rows = db.recent(&self.id, before, 40)?;
@@ -180,10 +226,14 @@ impl Chat {
             self.anchor
                 .set(Some(adjustment.upper() - adjustment.value()));
         }
-        for (i, m) in rows.iter().enumerate() {
-            self.bubble(&m.role, &m.text, Some(i as i32));
-        }
         let first = rows.first().map_or(0, |m| m.position);
+        let chains = db.thinking(&self.id, first)?;
+        for (i, m) in rows.iter().enumerate() {
+            let chain = chains
+                .get(&m.position)
+                .and_then(|json| chain::Chain::saved(json));
+            self.bubble(&m.role, &m.text, Some(i as i32), chain.as_deref());
+        }
         self.first.set(first);
         self.older.set_visible(first > 1);
         Ok(())
@@ -212,7 +262,13 @@ impl Chat {
 }
 /// Builds one chat bubble row and returns it with the bubble's body.
 /// Assistant replies render as markdown; user text is shown as typed.
-pub fn message(role: &str, text: &str, author: &str) -> (gtk::Box, gtk::Box) {
+/// A reply's thinking `chain`, if any, sits between its author and answer.
+pub fn message(
+    role: &str,
+    text: &str,
+    author: &str,
+    chain: Option<&chain::Chain>,
+) -> (gtk::Box, gtk::Box) {
     let text = text.replace('\0', "�");
     let kind = match role {
         "user" if text.starts_with("[Ryn event]") => "event",
@@ -230,6 +286,9 @@ pub fn message(role: &str, text: &str, author: &str) -> (gtk::Box, gtk::Box) {
     });
     if kind == "assistant" {
         row.add(&label(author, "message-author"));
+        if let Some(chain) = chain {
+            row.add(&chain.root);
+        }
     }
     let body = styled(gtk::Box::new(Vertical, 8), "message-bubble");
     match kind {
@@ -937,7 +996,8 @@ impl App {
                 match event {
                     Event::Bridge(activity) => app.ui.settings.bridge.update(&c.id, activity),
                     Event::Delta(s) => c.stream(&s),
-                    Event::Progress(s) => c.show_status(&s),
+                    Event::Thinking(s) => c.think(&s),
+                    Event::Progress(s) => c.progress(&s),
                     Event::Approval(msg, tx) => {
                         if tx.is_closed() || c.running.borrow().is_none() {
                             continue;
@@ -1004,6 +1064,9 @@ impl App {
                     text: out.text.clone(),
                 }],
             )?;
+            if let Some(chain) = c.chain() {
+                db.save_thinking(&c.id, pos, &chain)?;
+            }
             if summarize {
                 db.summarize(&c.id, &c.scope(), pos)?
             }

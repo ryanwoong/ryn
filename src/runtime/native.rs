@@ -87,16 +87,88 @@ pub fn catalog(p: &Provider) -> Result<super::models::Catalog> {
     })
 }
 
+const OPEN: &str = "<think>";
+const CLOSE: &str = "</think>";
+
+/// Separates reasoning that some local models write inline before their
+/// answer as `<think>…</think>` (DeepSeek-R1 and Qwen3 chat templates),
+/// including tags that arrive split across stream chunks.
+#[derive(Default)]
+struct Split {
+    pending: String,
+    inside: bool,
+    answered: bool,
+}
+impl Split {
+    /// Returns the answer and reasoning text in the next piece of content.
+    fn push(&mut self, piece: &str) -> (String, String) {
+        self.pending.push_str(piece);
+        let (mut answer, mut reasoning) = (String::new(), String::new());
+        loop {
+            if self.inside {
+                if let Some(i) = self.pending.find(CLOSE) {
+                    reasoning.push_str(&self.pending[..i]);
+                    self.pending.drain(..i + CLOSE.len());
+                    self.inside = false;
+                    continue;
+                }
+                let keep = partial(&self.pending, CLOSE);
+                let end = self.pending.len() - keep;
+                reasoning.extend(self.pending.drain(..end));
+                break;
+            }
+            if self.answered {
+                answer.push_str(&std::mem::take(&mut self.pending));
+                break;
+            }
+            let text = self.pending.trim_start();
+            if text.is_empty() || OPEN.starts_with(text) {
+                break;
+            }
+            if let Some(rest) = text.strip_prefix(OPEN) {
+                self.pending = rest.to_owned();
+                self.inside = true;
+                continue;
+            }
+            self.answered = true;
+            answer.push_str(text);
+            self.pending.clear();
+            break;
+        }
+        (answer, reasoning)
+    }
+    /// Releases whatever is still held back at the end of a response.
+    fn finish(&mut self) -> (String, String) {
+        let rest = std::mem::take(&mut self.pending);
+        if self.inside {
+            (String::new(), rest)
+        } else {
+            (rest.trim_start().to_owned(), String::new())
+        }
+    }
+}
+
+/// The length of the longest end of `text` that could begin `tag`.
+fn partial(text: &str, tag: &str) -> usize {
+    (1..tag.len())
+        .rev()
+        .find(|&n| text.ends_with(&tag[..n]))
+        .unwrap_or(0)
+}
+
 #[derive(Default)]
 struct Response {
     text: String,
+    reasoning: String,
+    split: Split,
     calls: BTreeMap<u64, Value>,
     tokens: u64,
     prompt: Option<u64>,
     finished: bool,
 }
 impl Response {
-    fn add(&mut self, chunk: Value) -> Result<String> {
+    /// Adds one chunk and returns the answer and reasoning text it carried.
+    fn add(&mut self, chunk: Value) -> Result<(String, String)> {
         if let Some(e) = chunk.get("error").filter(|e| !e.is_null()) {
             return Err(format!("Provider error ({e})"));
         }
@@ -120,8 +192,25 @@ impl Response {
             self.finished = true
         }
         let msg = c.get("delta").unwrap_or(&c["message"]);
-        let text = msg["content"].as_str().unwrap_or_default();
-        self.text.push_str(text);
+        let (text, mut thinking) = self.split.push(msg["content"].as_str().unwrap_or_default());
+        // llama.cpp, vLLM and DeepSeek send `reasoning_content`; OpenRouter
+        // and Ollama send `reasoning`.
+        for key in ["reasoning_content", "reasoning"] {
+            if let Some(part) = msg[key].as_str() {
+                thinking.insert_str(0, part);
+                break;
+            }
+        }
+        if self.finished {
+            let (rest, more) = self.split.finish();
+            thinking.push_str(&more);
+            return self.keep(text + &rest, thinking, msg);
+        }
+        self.keep(text, thinking, msg)
+    }
+    fn keep(&mut self, text: String, thinking: String, msg: &Value) -> Result<(String, String)> {
+        self.text.push_str(&text);
+        self.reasoning.push_str(&thinking);
         if let Some(calls) = msg["tool_calls"].as_array() {
             for (i, part) in calls.iter().enumerate() {
                 let index = part["index"].as_u64().unwrap_or(i as u64);
@@ -144,7 +233,7 @@ impl Response {
                 }
             }
         }
-        Ok(text.to_owned())
+        Ok((text, thinking))
     }
 }
 async fn parse(mut r: reqwest::Response, events: &Events) -> Result<Response> {
@@ -171,19 +260,22 @@ async fn parse(mut r: reqwest::Response, events: &Events) -> Result<Response> {
                 continue;
             };
             if raw == "[DONE]" {
+                let (text, thinking) = out.split.finish();
+                out.text.push_str(&text);
+                send(events, text, thinking).await?;
                 return Ok(out);
             }
-            let delta = out.add(serde_json::from_str(raw).map_err(|e| e.to_string())?)?;
-            if !delta.is_empty() {
-                events.send(Event::Delta(delta)).await?
-            }
+            let (text, thinking) =
+                out.add(serde_json::from_str(raw).map_err(|e| e.to_string())?)?;
+            send(events, text, thinking).await?;
         }
     }
     if !sse {
-        out.add(
+        let (_, thinking) = out.add(
             serde_json::from_slice(&data)
                 .map_err(|e| format!("Invalid provider response ({e})"))?,
         )?;
+        send(events, String::new(), thinking).await?;
     } else if !out.finished {
         return Err("Incomplete stream.".into());
     }
@@ -282,6 +374,29 @@ fn truncate(text: &str, max: usize) -> String {
     )
 }
 
+/// Names a tool step for the thinking chain, with what it acts on.
+fn step(name: &str, args: Option<&Value>) -> String {
+    let target = args.and_then(|args| {
+        ["path", "query", "chat", "project"]
+            .iter()
+            .find_map(|key| args[*key].as_str().filter(|s| !s.trim().is_empty()))
+    });
+    match target {
+        Some(target) => format!("Using {name} · {}", truncate(target.trim(), 80)),
+        None => format!("Using {name}"),
+    }
+}
+
+async fn send(events: &Events, text: String, thinking: String) -> Result<()> {
+    if !thinking.is_empty() {
+        events.send(Event::Thinking(thinking)).await?
+    }
+    if !text.is_empty() {
+        events.send(Event::Delta(text)).await?
+    }
+    Ok(())
+}
+
 pub async fn complete(mut turn: Turn) -> Result<Output> {
     turn.resolve_command().await?;
     let opts = &turn.agent.options;
@@ -366,12 +481,13 @@ pub async fn complete(mut turn: Turn) -> Result<Output> {
         messages.push(json!({"role":"assistant","content":response.text,"tool_calls":calls}));
         for call in calls {
             let name = call["function"]["name"].as_str().unwrap_or_default();
-            turn.events
-                .send(Event::Progress(format!("Using {name}…")))
-                .await?;
-            let result = match serde_json::from_str(
+            let args = serde_json::from_str::<Value>(
                 call["function"]["arguments"].as_str().unwrap_or_default(),
-            ) {
+            );
+            turn.events
+                .send(Event::Progress(step(name, args.as_ref().ok())))
+                .await?;
+            let result = match args {
                 Ok(args) => servers.call(&turn, name, args).await,
                 Err(_) => Err("Invalid JSON arguments".into()),
             };
@@ -442,6 +558,72 @@ mod tests {
         assert!(!clear_results(&mut messages, KEEP_RESULTS));
         assert!(clear_results(&mut messages, 0));
         assert!(messages[1..].iter().all(|m| m["content"] == CLEARED));
+    }
+
+    #[test]
+    fn inline_think_tags_become_reasoning_even_when_split() {
+        let run = |pieces: &[&str]| {
+            let mut split = Split::default();
+            let (mut answer, mut reasoning) = (String::new(), String::new());
+            for piece in pieces {
+                let (a, r) = split.push(piece);
+                answer += &a;
+                reasoning += &r;
+            }
+            let (a, r) = split.finish();
+            (answer + &a, reasoning + &r)
+        };
+        let expected = ("Hello!".to_owned(), "Plan the reply.".to_owned());
+        assert_eq!(run(&["<think>Plan the reply.</think>\n\nHello!"]), expected);
+        assert_eq!(
+            run(&[
+                "\n<th",
+                "ink>Plan ",
+                "the reply.</th",
+                "ink>",
+                "\n\nHel",
+                "lo!"
+            ]),
+            expected
+        );
+        assert_eq!(
+            run(&["No tags here."]),
+            ("No tags here.".into(), String::new())
+        );
+        assert_eq!(
+            run(&["Use <think> in HTML."]),
+            ("Use <think> in HTML.".into(), String::new())
+        );
+        assert_eq!(run(&["<think>cut off"]), (String::new(), "cut off".into()));
+        assert_eq!(run(&["<", "b>bold"]), ("<b>bold".into(), String::new()));
+    }
+
+    #[test]
+    fn reasoning_fields_are_kept_apart_from_the_answer() {
+        let mut r = Response::default();
+        let (text, thinking) = r
+            .add(json!({"choices":[{"delta":{"reasoning_content":"Check files. "}}]}))
+            .unwrap();
+        assert_eq!((text.as_str(), thinking.as_str()), ("", "Check files. "));
+        r.add(json!({"choices":[{"delta":{"reasoning":"Then answer.","content":"Done"}}]}))
+            .unwrap();
+        r.add(json!({"choices":[{"delta":{},"finish_reason":"stop"}]}))
+            .unwrap();
+        assert_eq!(r.text, "Done");
+        assert_eq!(r.reasoning, "Check files. Then answer.");
+        let mut whole = Response::default();
+        whole
+            .add(json!({"choices":[{"message":{"content":"<think>Hmm.</think>Hi"},"finish_reason":"stop"}]}))
+            .unwrap();
+        assert_eq!(
+            (whole.text.as_str(), whole.reasoning.as_str()),
+            ("Hi", "Hmm.")
+        );
+        assert_eq!(
+            step("ryn_files", Some(&json!({"path":"README.md"}))),
+            "Using ryn_files · README.md"
+        );
+        assert_eq!(step("ryn_chats", None), "Using ryn_chats");
     }
 
     #[test]

@@ -1508,6 +1508,13 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     wait_for(|| !parent.busy());
     assert!(profile.is_sensitive());
     assert_eq!(db.read(MAIN).unwrap().last().unwrap().text, "Continued");
+    let reply = db.read(MAIN).unwrap().last().unwrap().position;
+    assert!(db.thinking(MAIN, reply).unwrap()[&reply].contains("Checking the assignment."));
+    assert!(has_label(parent.page.upcast_ref(), "Thought briefly"));
+    assert!(has_label(
+        parent.page.upcast_ref(),
+        "Checking the assignment."
+    ));
     fixture.join().unwrap();
 
     let draft = |chat: &chats::Chat| {
@@ -1545,6 +1552,7 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
         "Unsent draft"
     );
     assert!(has_label(switched.page.upcast_ref(), "Continued"));
+    assert!(has_label(switched.page.upcast_ref(), "Thought briefly"));
     wait_for(|| !menu.is_mapped());
     assert!(click_label(switched.page.upcast_ref(), &other.name));
     let menu = gtk::grab_get_current().unwrap();
@@ -1676,7 +1684,12 @@ fn native_server(server: std::net::TcpListener, path: PathBuf) -> thread::JoinHa
                     _ => panic!(),
                 };
                 let msg = json!({"choices":[{"delta":{"content":text},"finish_reason":"stop"}],"usage":{"total_tokens":40}});
-                format!("data: {msg}\n\ndata: [DONE]\n\n")
+                if text == "Continued" {
+                    let thought = json!({"choices":[{"delta":{"reasoning_content":"Checking the assignment."}}]});
+                    format!("data: {thought}\n\ndata: {msg}\n\ndata: [DONE]\n\n")
+                } else {
+                    format!("data: {msg}\n\ndata: [DONE]\n\n")
+                }
             };
             write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{response}",response.len()).unwrap();
             i += 1;
