@@ -15,7 +15,7 @@ On startup, **Home** lists only projects you have added. Press **Ctrl + Shift + 
 
 Click a project folder in Home or the sidebar to collapse or expand its sidebar list of chats and terminals. Your current session stays open. Click a session to switch to it, or click **+** beside a project to choose **Open terminal** or start a chat with an allowed agent profile. If the project overrides its default profile’s model, choose **Project default** to use that model. The sidebar **+** appears on hover. Use the × on a Home row to remove its saved path. Files, active sessions and agent history stay intact.
 
-Click the project's name at the top of the window to open its menu: open a terminal, start a chat or change its defaults. Drag the sidebar's right edge to make it wider. ryn keeps the width you choose. Double-click the edge to go back to the narrowest width.
+Click the project's name at the top of the window to open its menu: open a terminal, start a chat, see its worktrees and history, or change its defaults. Drag the sidebar's right edge to make it wider. ryn keeps the width you choose. Double-click the edge to go back to the narrowest width.
 
 Confirmations, approvals, alerts, editors and file pickers open inside the main window. Click the blurred area to dismiss the topmost dialog. If an editor or Settings has unsaved changes, choose **Keep editing** or **Discard changes**. Clicking outside that confirmation keeps your draft.
 
@@ -147,6 +147,33 @@ ryn automatically converts saved CCR entries to custom configurations, keeping t
 
 Adjust the paths, arguments and mappings for your setup. Start the router separately. Migrated profiles show **Configured** when their local requirements pass. To verify the router, supply a connection check command.
 
+## Git worktrees and pull requests
+
+A project that is the top folder of a Git repository gets a branch button beside its **+** on Home and in the sidebar. The button opens its Git page. So do **Worktrees and history** in the project's menu and **Ctrl + Shift + G**. The page has three tabs:
+
+- **Worktrees** is a board with three columns: **In progress** for worktrees without a pull request, **In review** for those with an open one, and **Merged** for those whose pull request merged. Each card shows its branch, folder, latest commit, uncommitted changes, commits to push, chats, pull request and checks. Click a card to open its details beside the board, and click the board beside the cards to close them. The details show where the worktree stands, the next step with its button, then its chats, pull request and checks, commits and uncommitted files. The **⋯** menu opens the folder or a terminal and renames, moves or removes the worktree.
+- **History** shows the newest 300 commits on every branch, remote branch and tag, with their graph. Each commit is drawn as its author's GitHub picture, or their initials when GitHub doesn't know them. Branch labels show their pull request number, and branches checked out in a worktree are shaded. Click a commit to see its message and each changed file with its lines. Click a file to show or hide them.
+- **Pull requests** lists open pull requests, or merged and closed ones. **Merge** is beside an open one. Its **⋯** menu opens it on GitHub, shows its worktree or checks out its branch in a new one, and edits, drafts, closes or reopens it.
+
+Each feature follows the same steps:
+
+1. **New worktree** asks for a branch name and what to start from, by default the main branch on `origin`. Click **Start from** and type to find a branch. ryn fetches from `origin` first and makes the branch without an upstream. It can open a terminal or start a chat in the new folder.
+2. Chats and terminals in a worktree run in its folder. In the sidebar they're listed under the worktree, inside its project. A worktree chat uses its project's defaults, instructions, allowed profiles and memory. Worktrees made outside ryn are listed too.
+3. **Create pull request** pushes the branch to `origin` and opens the pull request. **Push** sends later commits, and **Merge** uses a merge method the repository allows.
+4. Once the pull request has merged, **Clean up** removes the worktree's folder and local branch and archives its chats. ryn keeps the worktree while it has uncommitted changes, new files or commits that aren't in the pull request. **Remove worktree** removes an unmerged worktree and keeps its branch.
+
+A worktree's **⋯** menu and its pull request's **⋯** menu also manage them:
+
+- **Rename branch** renames the local branch. If the branch is on GitHub, ryn renames it there too, and its pull requests follow the new name.
+- **Move folder** moves the worktree with `git worktree move`, and its saved chats with it. Their agents start a new session in the new folder and keep the conversation. Close the worktree's terminals first.
+- **Edit** changes a pull request's title, description and base branch, and asks the people you name to review it. **Ready for review** and **Convert to draft** switch its draft state, and **Close** closes it without merging. **Reopen** opens a closed pull request again.
+
+The sidebar lists a worktree under its project once it has a chat or a terminal. The Git page shows all of them.
+
+New worktrees go in `~/.local/share/ryn/worktrees/<project>/<branch>`. Set **Worktree folder** in **Settings › Projects** to keep a project's worktrees elsewhere, such as beside it. Set **For all projects** to move the folder that holds every project's worktrees. The page refreshes every minute while it's open.
+
+Pull requests use the [GitHub CLI](https://cli.github.com) and your `gh auth login`. ryn never stores a GitHub token. Authors' pictures come from `avatars.githubusercontent.com`. ryn matches a commit to its author through the GitHub CLI or a GitHub no-reply address, and keeps each picture for a week in `~/.cache/ryn/avatars`. Without `gh`, or for a remote that isn't on GitHub, the Worktrees and History tabs still work.
+
 ## Shortcuts
 
 | Shortcut             | Action                         |
@@ -157,6 +184,7 @@ Adjust the paths, arguments and mappings for your setup. Start the router separa
 | Ctrl + Shift + O     | Add project                    |
 | Ctrl + Shift + N     | Choose a terminal or profile   |
 | Ctrl + Shift + T     | Open terminal                  |
+| Ctrl + Shift + G     | Git page of the current project |
 | Ctrl + Shift + W     | Archive chat or close terminal |
 | Ctrl + Shift + C / V | Copy or paste in the terminal  |
 

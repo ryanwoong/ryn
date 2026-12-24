@@ -7,6 +7,7 @@ mod clamp;
 mod credentials;
 mod dialogs;
 mod explorer;
+mod git;
 mod history;
 mod icons;
 mod landing;
@@ -17,6 +18,7 @@ mod picker;
 mod preferences;
 mod profile;
 mod projects;
+mod repo;
 mod runtime;
 mod settings;
 mod skills;
@@ -75,6 +77,12 @@ struct App {
     chats: RefCell<std::collections::HashMap<String, Rc<chats::Chat>>>,
     saved_rows: RefCell<std::collections::HashMap<String, gtk::Box>>,
     sequence: Cell<usize>,
+    /// Projects that are Git repositories, which have a Git page.
+    git_projects: RefCell<std::collections::HashSet<PathBuf>>,
+    /// Each Git project's linked worktrees shown under it in the sidebar.
+    worktrees: RefCell<std::collections::HashMap<PathBuf, Vec<PathBuf>>>,
+    /// The Git page last opened.
+    repo: RefCell<Option<Rc<repo::Page>>>,
 }
 
 fn folder_name(folder: &Path) -> String {
@@ -121,6 +129,9 @@ impl App {
             chats: Default::default(),
             saved_rows: Default::default(),
             sequence: Cell::new(0),
+            git_projects: Default::default(),
+            worktrees: Default::default(),
+            repo: Default::default(),
         });
         app.ui.set_theme(app.theme.get());
         Self::connect(&app);
@@ -357,6 +368,13 @@ impl App {
                 }
             }
             gdk::keys::constants::T => self.open_shell(),
+            gdk::keys::constants::G => {
+                let folder = self.folder.borrow().clone();
+                match folder.filter(|path| self.git_project(path).is_some()) {
+                    Some(path) => self.open_repo(&path),
+                    None => self.go_home(),
+                }
+            }
             gdk::keys::constants::W => {
                 let id = self
                     .sessions
@@ -446,6 +464,11 @@ impl App {
                     clone!(@weak app, @strong path => move |button| app.project_menu(button, &path)),
                 );
             }
+            for button in [&link.git, &link.home_git] {
+                button.connect_clicked(
+                    clone!(@weak app, @strong path => move |_| app.open_repo(&path)),
+                );
+            }
             let folder = &link.folder;
             link.home_folder
                 .connect_clicked(clone!(@weak app, @weak folder => move |_| {
@@ -474,6 +497,8 @@ impl App {
             links.push((path, link));
         }
         landing.arrange(&links);
+        drop(links);
+        self.scan_worktrees();
     }
 
     /// Loads the saved sidebar order and keeps it saved as rows move.
@@ -495,11 +520,13 @@ impl App {
         });
     }
 
+    /// Whether `folder` is a project on Home or a linked worktree of one.
     fn registered(&self, folder: &Path) -> bool {
+        let project = git::project_of(folder);
         self.project_links
             .borrow()
             .iter()
-            .any(|(path, _)| path == folder)
+            .any(|(path, _)| *path == project)
     }
 
     fn focus_project(&self, path: &Path) {
@@ -586,7 +613,14 @@ impl App {
             return;
         };
         self.ui.landing.expand(folder);
-        ui.folder_name.set_text(&folder_name(folder));
+        match git::owner(folder) {
+            Some(project) => ui.folder_name.set_text(&format!(
+                "{} · {}",
+                folder_name(&project),
+                folder_name(folder)
+            )),
+            None => ui.folder_name.set_text(&folder_name(folder)),
+        }
         ui.project_open.describe(Some(&format!(
             "{}\nOpen a terminal, start a chat or see the project’s options",
             folder.to_string_lossy()
@@ -734,9 +768,16 @@ impl App {
             menu.add(icons::Icon::Plus, "Add profile…")
                 .connect_clicked(clone!(@weak app => move |_| app.create_profile()));
         }
+        if self.git_project(path).is_some() {
+            menu.add(icons::Icon::Branch, "Worktrees and history")
+                .connect_clicked(
+                    clone!(@weak app, @strong folder => move |_| app.open_repo(&folder)),
+                );
+        }
+        let project = git::project_of(path);
         menu.add(icons::Icon::Settings, "Project defaults…")
             .connect_clicked(clone!(@weak app => move |_| {
-                app.open_workspace_settings(preferences::Section::Projects, &folder.to_string_lossy());
+                app.open_workspace_settings(preferences::Section::Projects, &project.to_string_lossy());
             }));
         menu.open();
     }

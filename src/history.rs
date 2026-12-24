@@ -299,6 +299,37 @@ impl History {
         Ok(!rows.is_empty())
     }
 
+    /// Moves the chats saved in folder `from` to `to`, after the folder moved.
+    /// Their agents start new sessions there, since a session belongs to its
+    /// folder. Returns how many chats moved.
+    pub fn move_folder(&self, from: &str, to: &str) -> Result<usize, String> {
+        let db = &self.0;
+        let ids = db.query("SELECT id FROM chats WHERE project_path=?", &[from])?;
+        db.query("BEGIN IMMEDIATE", &[])?;
+        let result = (|| {
+            for row in &ids {
+                let id = &row[0];
+                db.query("UPDATE chats SET project_path=? WHERE id=?", &[to, id])?;
+                db.query("UPDATE ryn_runs SET remote='' WHERE chat=?", &[id])?;
+                // Steps can't be looked up in the old folder's session files.
+                db.query(
+                    "INSERT INTO trace_imports(chat) VALUES(?) ON CONFLICT DO NOTHING",
+                    &[id],
+                )?;
+            }
+            db.query(
+                "UPDATE chat_order SET project=? WHERE project=?",
+                &[to, from],
+            )?;
+            db.query("COMMIT", &[])?;
+            Ok(ids.len())
+        })();
+        if result.is_err() {
+            let _ = db.query("ROLLBACK", &[]);
+        }
+        result
+    }
+
     pub fn set_archived(&self, id: &str, archived: bool) -> Result<(), String> {
         let sql = if archived {
             "INSERT INTO archived_chats(chat) VALUES(?) ON CONFLICT DO NOTHING"
@@ -408,6 +439,51 @@ mod tests {
         db.0.query("DELETE FROM chats WHERE id='chat'", &[])
             .unwrap();
         assert!(db.thinking("chat", 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn moving_a_folder_moves_its_chats_and_restarts_their_sessions() {
+        let root = tempfile::tempdir().unwrap();
+        let db = History::open(root.path()).unwrap();
+        let message = [Message {
+            position: 1,
+            role: "user".into(),
+            text: "hello".into(),
+        }];
+        for (id, folder) in [("moved", "/trees/old"), ("stays", "/project")] {
+            let chat = Chat {
+                id: id.into(),
+                folder: folder.into(),
+                profile: "Claude".into(),
+                native_id: String::new(),
+            };
+            db.store(&chat, &message).unwrap();
+        }
+        db.0.query(
+            "INSERT INTO ryn_runs(chat,agent,model,remote,delegated,state) VALUES('moved','claude','','session',0,'Completed')",
+            &[],
+        )
+        .unwrap();
+        db.set_order("/trees/old", &["moved".into()]).unwrap();
+
+        assert_eq!(db.move_folder("/trees/old", "/trees/new").unwrap(), 1);
+        let folders: Vec<_> = db
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|s| (s.id, s.folder))
+            .collect();
+        assert!(folders.contains(&("moved".into(), "/trees/new".into())));
+        assert!(folders.contains(&("stays".into(), "/project".into())));
+        let remote =
+            db.0.query("SELECT remote FROM ryn_runs WHERE chat='moved'", &[])
+                .unwrap();
+        assert_eq!(remote[0][0], "");
+        let order =
+            db.0.query("SELECT project FROM chat_order WHERE chat='moved'", &[])
+                .unwrap();
+        assert_eq!(order[0][0], "/trees/new");
+        assert_eq!(db.move_folder("/nowhere", "/else").unwrap(), 0);
     }
 
     #[test]

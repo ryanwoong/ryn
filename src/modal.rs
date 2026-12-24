@@ -76,6 +76,11 @@ impl Draft {
                 values.push(check.is_active().to_string());
             } else if let Some(switch) = widget.downcast_ref::<gtk::Switch>() {
                 values.push(switch.is_active().to_string());
+            } else if let Some(text) = widget
+                .downcast_ref::<gtk::Label>()
+                .filter(|l| l.style_context().has_class("picker-value"))
+            {
+                values.push(text.text().into());
             } else if let Some(container) = widget.downcast_ref::<gtk::Container>() {
                 for child in container.children() {
                     collect(&child, values);

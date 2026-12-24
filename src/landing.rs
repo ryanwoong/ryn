@@ -324,26 +324,65 @@ pub struct ProjectLink {
     pub row: Box,
     pub folder: Button,
     pub new_chat: Button,
+    /// Opens the project's worktrees, history and pull requests. Shown for Git projects.
+    pub git: Button,
     pub home_folder: Button,
     pub home_new_chat: Button,
+    pub home_git: Button,
     pub remove: Button,
+}
+
+/// A linked worktree's header under its project in the sidebar.
+pub struct WorktreeLink {
+    pub path: PathBuf,
+    pub folder: Button,
+    pub new_chat: Button,
 }
 
 struct SessionGroup {
     rows: Box,
+    /// The worktrees of a project, each a header and its own group.
+    nested: Box,
     reveal: gtk::Revealer,
+    /// The header shown for a group whose project or worktree is gone.
+    detached: RefCell<Option<gtk::Widget>>,
+    /// A worktree's header under its project, shown while it has sessions.
+    header: RefCell<Option<Box>>,
 }
 
 impl SessionGroup {
     fn new() -> Self {
         let rows = Box::new(Vertical, 2);
-        rows.show();
-        let reveal = crate::transitions::row(&rows);
+        let nested = Box::new(Vertical, 2);
+        let body = Box::new(Vertical, 2);
+        body.add(&rows);
+        body.add(&nested);
+        body.show_all();
+        let reveal = crate::transitions::row(&body);
         reveal.set_reveal_child(true);
-        Self { rows, reveal }
+        Self {
+            rows,
+            nested,
+            reveal,
+            detached: Default::default(),
+            header: Default::default(),
+        }
     }
 
-    fn folder(&self, name: &str, class: &str) -> Button {
+    /// Shows the group while it has sessions or worktrees with sessions. A
+    /// worktree without sessions is left to the project's Git page.
+    fn update(&self) {
+        let rows = !self.rows.children().is_empty();
+        // The widgets' own flags: `is_visible` would also need this group shown.
+        let nested = self.nested.children().iter().any(|c| c.get_visible());
+        self.rows.set_visible(rows);
+        self.reveal.set_visible(rows || nested);
+        if let Some(header) = &*self.header.borrow() {
+            header.set_visible(rows);
+        }
+    }
+
+    fn folder(&self, shape: Icon, name: &str, class: &str) -> Button {
         let folder = styled(gtk::ToggleButton::new(), "project-folder");
         folder.set_focus_on_click(false);
         let content = Box::new(Horizontal, 5);
@@ -351,8 +390,10 @@ impl SessionGroup {
         arrow.add_named(&icon(Icon::ChevronRight, 14), "closed");
         arrow.add_named(&icon(Icon::Chevron, 14), "open");
         content.add(&arrow);
-        content.add(&icon(Icon::Folder, 16));
-        content.add(&clipped(name, class));
+        content.add(&icon(shape, 16));
+        let caption = clipped(name, class);
+        caption.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        content.add(&caption);
         folder.add(&content);
         if let Some(accessible) = folder.accessible() {
             accessible.set_name(name);
@@ -378,6 +419,8 @@ pub struct Landing {
     pub quick_add: Button,
     links: Box,
     sessions: RefCell<BTreeMap<PathBuf, SessionGroup>>,
+    /// The project of each worktree shown under one.
+    parents: RefCell<HashMap<PathBuf, PathBuf>>,
     order: Rc<Order>,
     intro: Box,
     collection: Box,
@@ -441,6 +484,7 @@ impl Landing {
             quick_add,
             links,
             sessions: Default::default(),
+            parents: Default::default(),
             order: Default::default(),
             intro,
             collection,
@@ -481,7 +525,7 @@ impl Landing {
 
     fn detached_project(&self, path: &Path, group: &SessionGroup) {
         let header = styled(
-            group.folder(&crate::folder_name(path), "muted"),
+            group.folder(Icon::Folder, &crate::folder_name(path), "muted"),
             "project-link",
         );
         if let Some(accessible) = header.accessible() {
@@ -493,6 +537,82 @@ impl Landing {
         self.links.add(&header);
         header.show_all();
         self.links.add(&group.reveal);
+        group.detached.replace(Some(header.upcast()));
+    }
+
+    /// Shows `worktrees`, each a path and a name, under `project`, which keeps
+    /// its own sessions above them. A worktree's sessions stay with it. A
+    /// worktree no longer listed keeps its sessions under a header of its own.
+    pub fn set_worktrees(
+        &self,
+        project: &Path,
+        worktrees: &[(PathBuf, String)],
+    ) -> Vec<WorktreeLink> {
+        let mut groups = self.sessions.borrow_mut();
+        let Some(parent) = groups.get(project) else {
+            return Vec::new();
+        };
+        let nested = parent.nested.clone();
+        for child in nested.children() {
+            nested.remove(&child);
+        }
+        let mut parents = self.parents.borrow_mut();
+        let gone: Vec<PathBuf> = parents
+            .iter()
+            .filter(|(path, owner)| *owner == project && !worktrees.iter().any(|(p, _)| p == *path))
+            .map(|(path, _)| path.clone())
+            .collect();
+        let mut links = Vec::new();
+        for (path, name) in worktrees {
+            parents.insert(path.clone(), project.into());
+            let group = groups.entry(path.clone()).or_insert_with(SessionGroup::new);
+            if let Some(header) = group.detached.take()
+                && let Some(holder) = header.parent().and_downcast::<gtk::Container>()
+            {
+                holder.remove(&header);
+            }
+            if let Some(holder) = group.reveal.parent().and_downcast::<gtk::Container>() {
+                holder.remove(&group.reveal);
+            }
+            group.rows.style_context().add_class("worktree-sessions");
+            let folder = group.folder(Icon::Branch, name, "worktree-title");
+            let new_chat = button("project-new", &icon(Icon::Plus, 16));
+            let header = styled(
+                sidebar_row("project-link", &folder, &[&new_chat]),
+                "worktree-link",
+            );
+            let place = crate::display_path(path);
+            folder.describe(Some(&format!("{place}\nRight-click for worktree options")));
+            let hint = format!("Open a terminal or start a chat in {name}");
+            new_chat.describe(Some(&hint));
+            if let Some(accessible) = new_chat.accessible() {
+                accessible.set_name(&hint);
+            }
+            nested.add(&header);
+            header.show_all();
+            header.set_no_show_all(true);
+            nested.add(&group.reveal);
+            group.header.replace(Some(header));
+            group.update();
+            links.push(WorktreeLink {
+                path: path.clone(),
+                folder,
+                new_chat,
+            });
+        }
+        groups[project].update();
+        for path in gone {
+            parents.remove(&path);
+            let Some(group) = groups.get(&path) else {
+                continue;
+            };
+            if group.rows.children().is_empty() {
+                groups.remove(&path);
+            } else {
+                self.detached_project(&path, group);
+            }
+        }
+        links
     }
 
     /// Uses each project's saved sidebar order, and calls `saved` with a
@@ -524,7 +644,10 @@ impl Landing {
             .insert(row.clone(), (path.into(), key.map(Into::into)));
         group.rows.add(row);
         group.rows.reorder_child(row, index);
-        group.reveal.show();
+        group.update();
+        if let Some(parent) = self.parents.borrow().get(path).and_then(|p| groups.get(p)) {
+            parent.update();
+        }
         row.show_all();
         draggable(&self.order, row);
     }
@@ -548,18 +671,27 @@ impl Landing {
             return;
         };
         group.rows.remove(row);
+        group.update();
+        if let Some(parent) = self.parents.borrow().get(path).and_then(|p| groups.get(p)) {
+            parent.update();
+        }
         if group.rows.children().is_empty() {
-            group.reveal.hide();
             drop(groups);
-            if !projects.iter().any(|(p, _)| p == path) {
+            if !projects.iter().any(|(p, _)| p == path) && !self.parents.borrow().contains_key(path)
+            {
                 self.arrange(projects);
             }
         }
     }
 
+    /// Opens `path`'s group in the sidebar, and its project's for a worktree.
     pub fn expand(&self, path: &Path) {
-        if let Some(group) = self.sessions.borrow().get(path) {
-            group.reveal.set_reveal_child(true);
+        let groups = self.sessions.borrow();
+        let parent = self.parents.borrow().get(path).cloned();
+        for path in std::iter::once(path).chain(parent.as_deref()) {
+            if let Some(group) = groups.get(path) {
+                group.reveal.set_reveal_child(true);
+            }
         }
     }
 
@@ -570,11 +702,16 @@ impl Landing {
             .borrow_mut()
             .entry(path.into())
             .or_insert_with(SessionGroup::new)
-            .folder(&name, "project-title");
+            .folder(Icon::Folder, &name, "project-title");
         let path = crate::display_path(path);
         let new_chat = button("project-new", &icon(Icon::Plus, 16));
-        let side = sidebar_row("project-link", &folder, Some(&new_chat));
+        let git = button("project-new", &icon(Icon::Branch, 16));
+        let git_hint = format!("Worktrees, history and pull requests of {name}");
+        git.describe(Some(&format!("{git_hint} · Ctrl + Shift + G")));
+        let side = sidebar_row("project-link", &folder, &[&git, &new_chat]);
         side.show_all();
+        git.set_no_show_all(true);
+        git.hide();
 
         let row = styled(Box::new(Horizontal, 0), "project-row");
         let content = Box::new(Horizontal, 14);
@@ -595,18 +732,29 @@ impl Landing {
                 accessible.set_name(&hint);
             }
         }
+        let home_git = tool(Icon::Branch, &git_hint);
+        for button in [&git, &home_git] {
+            if let Some(accessible) = button.accessible() {
+                accessible.set_name(&git_hint);
+            }
+        }
         row.pack_start(&open, true, true, 0);
+        row.add(&home_git);
         row.add(&home_new_chat);
         let remove = tool(Icon::Close, "Remove from ryn");
         row.add(&remove);
         self.list.add(&row);
         row.show_all();
+        home_git.set_no_show_all(true);
+        home_git.hide();
         ProjectLink {
             row: side,
             folder,
             new_chat,
+            git,
             home_folder: open,
             home_new_chat,
+            home_git,
             remove,
         }
     }
@@ -625,7 +773,7 @@ pub mod tests {
             HashMap::from([(project.clone(), vec!["b".into(), "hidden".into()])]),
             clone!(@strong saves => move |_, list| saves.borrow_mut().push(list.to_vec())),
         );
-        let row = |name: &str| sidebar_row("session", &Button::with_label(name), None);
+        let row = |name: &str| sidebar_row("session", &Button::with_label(name), &[]);
         let shown = || {
             let groups = landing.sessions.borrow();
             groups[&project]

@@ -98,13 +98,13 @@ pub fn tool(shape: Icon, hint: &str) -> Button {
     button
 }
 
-pub fn sidebar_row(class: &str, primary: &Button, secondary: Option<&Button>) -> Box {
+pub fn sidebar_row(class: &str, primary: &Button, secondary: &[&Button]) -> Box {
     let row = styled(Box::new(Horizontal, 0), class);
     row.pack_start(primary, true, true, 0);
-    if let Some(button) = secondary {
-        row.add(button);
+    for button in secondary {
+        row.add(*button);
     }
-    for action in std::iter::once(primary).chain(secondary) {
+    for action in std::iter::once(primary).chain(secondary.iter().copied()) {
         action.connect_state_flags_changed(glib::clone!(@weak row => move |_, _| {
             let hovered = row.children().iter().any(|child| {
                 child.state_flags().contains(gtk::StateFlags::PRELIGHT)
@@ -138,7 +138,7 @@ pub fn session_row(
         open.describe(Some(&format!("{title}\nRight-click for session options")));
     }));
     name.set_text(title);
-    let row = sidebar_row("session", &open, None);
+    let row = sidebar_row("session", &open, &[]);
     (row, open, name)
 }
 

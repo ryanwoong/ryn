@@ -420,7 +420,8 @@ window.ryn decoration {
   color: #da515d;
 }
 .ryn .agent-choice radio,
-.ryn .db-tables radio {
+.ryn .db-tables radio,
+.ryn .repo-tabs radio {
   -gtk-icon-source: none;
 }
 .ryn .db-badge {
@@ -1557,4 +1558,481 @@ menu separator {
 }
 .ryn .session.drop-below {
   box-shadow: inset 0 -2px @ryn_primary;
+}
+
+/* Worktrees under their project in the sidebar */
+.ryn .worktree-link {
+  margin-left: 18px;
+}
+.ryn .worktree-title {
+  font-size: 12px;
+  font-weight: 500;
+}
+.ryn .worktree-sessions .session {
+  margin-left: 36px;
+}
+
+/* Git page */
+.ryn .repo-page {
+  padding: 22px 28px;
+}
+.ryn .repo-list {
+  padding: 4px 6px 12px 0;
+}
+.ryn .repo-card {
+  background: @ryn_card;
+  border: 1px solid @ryn_card_border;
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.ryn .repo-meta {
+  font-size: 12px;
+  color: @ryn_muted;
+}
+.ryn .repo-primary {
+  color: @ryn_link;
+  border-color: @ryn_card_edge;
+}
+.ryn .repo-badge {
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 6px;
+  padding: 2px 7px;
+  color: @ryn_muted;
+  background: @ryn_sidebar;
+  border: 1px solid @ryn_divider;
+}
+.ryn .badge-open,
+.ryn .badge-passing {
+  color: @ryn_live;
+}
+.ryn .badge-merged {
+  color: @ryn_link;
+}
+.ryn .badge-closed {
+  color: @ryn_danger;
+}
+.ryn .commit-row {
+  padding: 0 10px 0 0;
+  margin: 0;
+  border: none;
+  border-radius: 8px;
+  min-height: 48px;
+  box-shadow: none;
+  background: transparent;
+}
+.ryn .commit-row:hover {
+  background: @ryn_hover;
+}
+.ryn .commit-subject {
+  font-size: 13px;
+}
+.ryn .commit-id {
+  font-family: monospace;
+  font-size: 12px;
+  color: @ryn_hint;
+}
+.ryn .ref-head,
+.ryn .ref-local {
+  color: @ryn_link;
+}
+.ryn .ref-head {
+  border-color: @ryn_selection_edge;
+}
+.ryn .ref-tag {
+  color: @ryn_warning;
+}
+.ryn .ref-worktree {
+  background: @ryn_selection;
+}
+.ryn .repo-card .tool {
+  margin: 0;
+}
+.ryn .repo-title {
+  font-size: 18px;
+  font-weight: 700;
+}
+.ryn .repo-lanes {
+  padding-bottom: 8px;
+}
+.ryn .repo-board {
+  padding: 0 2px 12px 0;
+}
+.ryn .repo-column {
+  background: @ryn_sidebar;
+  border: 1px solid @ryn_divider;
+  border-radius: 12px;
+  padding: 12px;
+}
+.ryn .repo-column-title,
+.ryn .repo-section-title {
+  font-size: 13px;
+  font-weight: 700;
+}
+.ryn .repo-section-title {
+  color: @ryn_subtitle;
+}
+.ryn .repo-count {
+  font-size: 11px;
+  font-weight: 600;
+  color: @ryn_muted;
+  background: @ryn_hover;
+  border-radius: 9px;
+  padding: 0 7px;
+}
+.ryn .repo-dot {
+  font-size: 9px;
+  color: @ryn_inactive;
+}
+.ryn .stage-progress,
+.ryn .check-pending {
+  color: @ryn_warning;
+}
+.ryn .stage-review,
+.ryn .check-passing {
+  color: @ryn_live;
+}
+.ryn .stage-merged {
+  color: @ryn_link;
+}
+.ryn .check-failing {
+  color: @ryn_danger;
+}
+.ryn .repo-empty {
+  font-size: 12px;
+  color: @ryn_empty;
+  padding: 18px 8px;
+  border: 1px dashed @ryn_border;
+  border-radius: 10px;
+}
+.ryn .repo-tile {
+  background: @ryn_card;
+  border: 1px solid @ryn_card_border;
+  border-radius: 10px;
+  padding: 11px 12px;
+  margin: 0;
+  box-shadow: none;
+}
+.ryn .repo-tile:hover {
+  background: @ryn_card_hover;
+  border-color: @ryn_card_edge;
+}
+.ryn .repo-tile.selected {
+  background: @ryn_selection;
+  border-color: @ryn_selection_edge;
+}
+.ryn .repo-tile-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+.ryn .repo-commit {
+  font-size: 12px;
+  color: @ryn_field;
+}
+.ryn .fact-warning {
+  color: @ryn_warning;
+}
+.ryn .fact-danger {
+  color: @ryn_danger;
+}
+.ryn .fact-warning .repo-meta {
+  color: @ryn_warning;
+}
+.ryn .fact-danger .repo-meta {
+  color: @ryn_danger;
+}
+.ryn .repo-drawer {
+  background: @ryn_canvas;
+  border: 1px solid @ryn_card_border;
+  border-radius: 12px;
+  margin: 0 0 8px 0;
+}
+.ryn .repo-panel {
+  padding: 16px 18px 20px 18px;
+}
+.ryn .repo-panel-title {
+  font-size: 15px;
+  font-weight: 700;
+}
+.ryn .repo-row {
+  padding: 4px 6px;
+  margin: 0;
+  min-height: 28px;
+  border: none;
+  border-radius: 6px;
+  box-shadow: none;
+  background: transparent;
+}
+.ryn .repo-row:hover {
+  background: @ryn_hover;
+}
+.ryn .repo-checks {
+  padding: 2px 0;
+}
+.ryn .change-code {
+  font-family: monospace;
+  font-size: 12px;
+  font-weight: 700;
+  min-width: 14px;
+}
+.ryn .change-added {
+  color: @ryn_live;
+}
+.ryn .change-deleted {
+  color: @ryn_danger;
+}
+.ryn .change-moved {
+  color: @ryn_link;
+}
+.ryn .change-modified {
+  color: @ryn_warning;
+}
+.ryn .repo-path {
+  font-family: monospace;
+  font-size: 12px;
+}
+.ryn .repo-go,
+.ryn .repo-go * {
+  color: @ryn_primary_text;
+}
+.ryn .repo-go {
+  background: @ryn_primary;
+  border-color: @ryn_primary;
+}
+.ryn .repo-go:hover {
+  background: @ryn_primary_hover;
+}
+.ryn .repo-go:disabled {
+  opacity: 0.5;
+}
+.ryn .repo-danger,
+.ryn .repo-danger * {
+  color: @ryn_danger;
+}
+.ryn .repo-add {
+  padding: 2px;
+  margin: 0;
+  min-height: 28px;
+  min-width: 28px;
+}
+.ryn .badge-muted {
+  color: @ryn_muted;
+}
+
+/* Git page tabs: room around each tab, so a hovered one never meets the selected one. */
+.ryn .repo-tabs {
+  padding: 4px;
+  background: @ryn_sidebar;
+  border: 1px solid @ryn_divider;
+  border-radius: 11px;
+}
+.ryn .repo-tabs button {
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  box-shadow: none;
+  color: @ryn_muted;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 6px 18px;
+  min-height: 0;
+}
+.ryn .repo-tabs button:hover {
+  background: @ryn_hover;
+  color: @ryn_text;
+}
+.ryn .repo-tabs button:checked {
+  color: @ryn_link;
+  background: @ryn_card;
+  border-color: @ryn_card_border;
+  box-shadow: 0 1px 3px @ryn_shadow;
+}
+.ryn .repo-column-about {
+  font-size: 12px;
+  color: @ryn_hint;
+  margin: 0 0 4px 0;
+}
+.ryn .repo-panel-head {
+  padding-bottom: 2px;
+}
+.ryn .repo-stage {
+  padding: 2px 10px;
+  border-radius: 10px;
+  background: @ryn_sidebar;
+  border: 1px solid @ryn_divider;
+}
+.ryn .repo-stage-text {
+  font-size: 12px;
+  font-weight: 600;
+}
+.ryn .repo-facts {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: @ryn_sidebar;
+  border: 1px solid @ryn_divider;
+}
+.ryn .repo-fact-name {
+  font-size: 12px;
+  color: @ryn_hint;
+}
+.ryn .repo-fact-value {
+  font-size: 12px;
+  color: @ryn_field;
+}
+.ryn .repo-next {
+  padding: 2px 2px 4px 2px;
+}
+.ryn .repo-next-text {
+  font-size: 13px;
+  color: @ryn_subtitle;
+}
+.ryn .repo-block {
+  padding: 12px;
+  border-radius: 10px;
+  background: @ryn_card;
+  border: 1px solid @ryn_card_border;
+}
+.ryn .repo-more {
+  padding: 0 8px;
+  min-height: 26px;
+  min-width: 0;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  box-shadow: none;
+  background: transparent;
+}
+.ryn .repo-more:hover {
+  background: @ryn_hover;
+  border-color: @ryn_divider;
+}
+.ryn .repo-more-glyph {
+  font-size: 15px;
+  font-weight: 700;
+  color: @ryn_muted;
+}
+.ryn .repo-pull-list {
+  border: 1px solid @ryn_card_border;
+  border-radius: 12px;
+  background: @ryn_card;
+}
+.ryn .repo-pull {
+  padding: 12px 14px;
+  border-bottom: 1px solid @ryn_divider;
+}
+.ryn .repo-pull:last-child {
+  border-bottom: none;
+}
+.ryn .repo-pull-list .repo-empty {
+  border: none;
+}
+.ryn .repo-pull-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* A commit's page. */
+.ryn .commit-page {
+  padding: 16px 22px 18px 22px;
+}
+.ryn .commit-title {
+  font-size: 16px;
+  font-weight: 700;
+}
+.ryn .commit-message {
+  font-size: 13px;
+  color: @ryn_field;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: @ryn_sidebar;
+  border: 1px solid @ryn_divider;
+}
+.ryn .commit-chip {
+  padding: 2px 8px;
+  min-height: 0;
+  border-radius: 7px;
+  border: 1px solid @ryn_divider;
+  box-shadow: none;
+  background: transparent;
+}
+.ryn .commit-chip:hover {
+  background: @ryn_hover;
+}
+.ryn .diff-file {
+  border: 1px solid @ryn_card_border;
+  border-radius: 9px;
+  background: @ryn_card;
+}
+.ryn .diff-header {
+  padding: 7px 10px;
+  border: none;
+  border-radius: 8px;
+  box-shadow: none;
+  background: transparent;
+}
+.ryn .diff-header:hover {
+  background: @ryn_hover;
+}
+.ryn .diff-view,
+.ryn .diff-view text {
+  font-size: 12px;
+  background: @ryn_canvas;
+  color: @ryn_field;
+}
+.ryn .diff-count {
+  font-family: monospace;
+  font-size: 12px;
+  font-weight: 600;
+}
+.ryn .diff-plus {
+  color: @ryn_live;
+}
+.ryn .diff-minus {
+  color: @ryn_danger;
+}
+.ryn .diff-block {
+  min-width: 7px;
+  min-height: 7px;
+  font-size: 1px;
+  border-radius: 2px;
+}
+.ryn .diff-bar {
+  margin-left: 2px;
+}
+.ryn .diff-added {
+  background: @ryn_live;
+}
+.ryn .diff-removed {
+  background: @ryn_danger;
+}
+.ryn .diff-none {
+  background: @ryn_divider;
+}
+
+/* A branch field, and the list it opens. */
+.ryn .branch-picker {
+  padding: 0 12px;
+  box-shadow: none;
+}
+.ryn .branch-picker:hover {
+  border-color: @ryn_card_edge;
+}
+.ryn .branch-picker.open {
+  border-color: @ryn_selection_edge;
+}
+.ryn .picker-list {
+  padding: 6px;
+  background: @ryn_card;
+  border: 1px solid @ryn_card_border;
+  border-radius: 10px;
+}
+.ryn .picker-heading {
+  font-size: 11px;
+  font-weight: 600;
+  color: @ryn_hint;
+  padding: 8px 12px 3px 12px;
+}
+.ryn .picker-option {
+  padding: 7px 12px;
+  font-size: 13px;
+  border-radius: 7px;
 }

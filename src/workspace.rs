@@ -111,6 +111,8 @@ pub struct Project {
     pub allowed: Vec<String>,
     pub no_memory: bool,
     pub private: bool,
+    /// Where new worktrees of this project go. Empty uses the global folder.
+    pub worktrees: PathBuf,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -135,6 +137,8 @@ pub struct Workspace {
     pub recall: usize,
     pub rounds: usize,
     pub permissions: BTreeMap<String, Policy>,
+    /// Holds a folder per project for new worktrees. Empty uses ryn's data folder.
+    pub worktrees: PathBuf,
 }
 impl Default for Workspace {
     fn default() -> Self {
@@ -158,6 +162,7 @@ impl Default for Workspace {
             recall: 4000,
             rounds: 8,
             permissions: Default::default(),
+            worktrees: PathBuf::new(),
         }
     }
 }
@@ -191,6 +196,10 @@ impl Workspace {
         {
             return Err("Use absolute skill directories.".into());
         }
+        let relative = |p: &Path| !p.as_os_str().is_empty() && !p.is_absolute();
+        if relative(&self.worktrees) || self.projects.values().any(|p| relative(&p.worktrees)) {
+            return Err("Use an absolute worktree folder.".into());
+        }
         for p in self.providers.values() {
             p.validate()?;
         }
@@ -215,8 +224,27 @@ impl Workspace {
         )
         .map_err(|e| e.to_string())
     }
+    /// The settings of the project at `path`. A linked worktree uses its project's.
     pub fn project(&self, path: &Path) -> Project {
-        self.projects.get(path).cloned().unwrap_or_default()
+        self.projects
+            .get(path)
+            .or_else(|| self.projects.get(&crate::git::owner(path)?))
+            .cloned()
+            .unwrap_or_default()
+    }
+    /// The folder that new worktrees of `project` go in. By default each
+    /// project has a folder under `data`/worktrees.
+    pub fn worktree_folder(&self, project: &Path, data: &Path) -> PathBuf {
+        let own = &self.project(project).worktrees;
+        if !own.as_os_str().is_empty() {
+            return own.clone();
+        }
+        let root = if self.worktrees.as_os_str().is_empty() {
+            data.join("worktrees")
+        } else {
+            self.worktrees.clone()
+        };
+        root.join(crate::git::slug(&crate::folder_name(project)))
     }
     pub fn resolve(
         &self,

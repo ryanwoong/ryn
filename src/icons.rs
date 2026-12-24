@@ -48,6 +48,8 @@ pub enum Icon {
     Lock,
     Bolt,
     Eye,
+    Branch,
+    PullRequest,
 }
 use Icon::*;
 
@@ -382,6 +384,27 @@ fn paint(shape: Icon, c: &Context, size: i32) {
             c.close_path();
             c.new_sub_path();
             c.arc(12., 12., 3., 0., 2. * PI);
+        }
+        Branch => {
+            for (x, y) in [(7., 5.), (7., 19.), (17., 6.)] {
+                c.new_sub_path();
+                c.arc(x, y, 2.2, 0., 2. * PI);
+            }
+            line(7., 7.2, 7., 16.8);
+            c.move_to(17., 8.2);
+            c.curve_to(17., 13., 7., 11.5, 7., 16.8);
+        }
+        PullRequest => {
+            for (x, y) in [(6., 5.), (6., 19.), (18., 19.)] {
+                c.new_sub_path();
+                c.arc(x, y, 2.2, 0., 2. * PI);
+            }
+            line(6., 7.2, 6., 16.8);
+            c.move_to(18., 16.8);
+            c.line_to(18., 9.);
+            c.curve_to(18., 6.5, 16.5, 5., 14., 5.);
+            line(16.5, 2.5, 14., 5.);
+            c.line_to(16.5, 7.5);
         }
         Welcome => welcome(c),
         Claude => {
