@@ -871,6 +871,13 @@ window.ryn decoration {
   color: @ryn_text;
 }
 
+/* No fade at the ends of the transcript or other scrolled areas. */
+.ryn scrolledwindow overshoot,
+.ryn scrolledwindow undershoot {
+  background: none;
+  box-shadow: none;
+}
+
 .ryn .message-bubble link {
   color: @ryn_link;
 }
