@@ -311,6 +311,8 @@ impl Renderer {
                         _ => 0.,
                     });
                     label.set_max_width_chars(40);
+                    // Short cells sit at the top of rows that a neighbour wraps.
+                    label.set_yalign(0.);
                     if t.head {
                         label.style_context().add_class("md-head");
                     }
