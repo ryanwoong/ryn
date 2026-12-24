@@ -29,6 +29,7 @@ mod workspace;
 #[cfg(test)]
 mod tests;
 
+use crate::view::Describe;
 use capture::{Capture, Recorder};
 use gtk::{
     Orientation::{Horizontal, Vertical},
@@ -441,8 +442,7 @@ impl App {
         };
         self.ui.landing.expand(folder);
         ui.folder_name.set_text(&folder_name(folder));
-        ui.folder_name
-            .set_tooltip_text(Some(&folder.to_string_lossy()));
+        ui.folder_name.describe(Some(&folder.to_string_lossy()));
     }
 
     fn show_session(&self, id: usize) {
@@ -744,7 +744,7 @@ impl App {
                     match updates.try_recv() {
                         Ok(text) => {
                             state.set_text(&text);
-                            state.set_tooltip_text(Some(&text));
+                            state.describe(Some(&text));
                         },
                         Err(std::sync::mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => return glib::ControlFlow::Break,
@@ -793,7 +793,7 @@ impl App {
                 dot.style_context().remove_class("live");
                 dot.style_context().add_class("inactive");
                 status.set_text(&message);
-                status.set_tooltip_text(Some(&message));
+                status.describe(Some(&message));
                 status.show();
             },
         );

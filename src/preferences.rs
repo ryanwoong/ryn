@@ -3,6 +3,7 @@ mod records;
 mod skills;
 pub use bridge::BridgePanel;
 
+use crate::view::Describe;
 use crate::{
     App,
     history::History,
@@ -125,8 +126,8 @@ fn dropdown(items: impl IntoIterator<Item = (String, String)>, value: &str) -> C
             renderer.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         }
     }
-    c.connect_changed(|combo| combo.set_tooltip_text(combo.active_text().as_deref()));
-    c.set_tooltip_text(c.active_text().as_deref());
+    c.connect_changed(|combo| combo.describe(combo.active_text().as_deref()));
+    c.describe(c.active_text().as_deref());
     c
 }
 fn pick(c: &ComboBoxText) -> String {

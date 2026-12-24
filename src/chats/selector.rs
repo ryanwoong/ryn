@@ -1,4 +1,5 @@
 use super::*;
+use crate::view::Describe;
 use crate::{
     dialogs::Choices,
     runtime::models::{self, Catalog},
@@ -44,7 +45,7 @@ fn caption(button: &gtk::Button, title: &str, detail: &str, glyph: Option<Icon>)
     row.add(&name);
     row.add(&icon(Icon::Chevron, 11));
     button.add(&row);
-    button.set_tooltip_text(Some(detail));
+    button.describe(Some(detail));
     if let Some(accessible) = button.accessible() {
         accessible.set_name(detail);
     }
@@ -288,7 +289,7 @@ impl Selector {
             0,
         );
         let refresh = button("choice-apply", &icon(Icon::Refresh, 14));
-        refresh.set_tooltip_text(Some("Refresh models"));
+        refresh.describe(Some("Refresh models"));
         let selector = self;
         let popup = &menu.popup;
         refresh.connect_clicked(clone!(@weak popup, @weak selector => move |_| {
@@ -305,7 +306,7 @@ impl Selector {
         menu.items.add(&heading);
         if let Some(error) = error {
             let note = menu.add(Icon::Alert, "Model list unavailable");
-            note.set_tooltip_text(Some(&error.replace('\0', "�")));
+            note.describe(Some(&error.replace('\0', "�")));
             note.set_sensitive(false);
         }
         let option = |title: &str, choice: Selection, model: Option<&models::Model>| {
@@ -421,7 +422,7 @@ impl Selector {
                 "Custom model ID"
             }));
             let apply = button("choice-apply", &icon(Icon::Arrow, 15));
-            apply.set_tooltip_text(Some("Use this value"));
+            apply.describe(Some("Use this value"));
             row.pack_start(&entry, true, true, 0);
             row.add(&apply);
             menu.items.add(&row);

@@ -1,4 +1,5 @@
 use super::*;
+use crate::view::Describe;
 use crate::{
     skills::{self, Kind, Skill},
     view::clipped,
@@ -13,7 +14,7 @@ fn update(app: &Rc<App>, change: impl FnOnce(&mut Workspace)) -> Result<()> {
 fn show_skill(app: &Rc<App>, list: &Box, item: Skill, w: &Workspace) {
     let line = Box::new(Horizontal, 8);
     let enabled = CheckButton::new();
-    enabled.set_tooltip_text(Some("Show in Ryn"));
+    enabled.describe(Some("Show in Ryn"));
     enabled.set_active(item.available(w));
     enabled.set_sensitive(item.issue().is_none());
     line.add(&enabled);
@@ -23,7 +24,7 @@ fn show_skill(app: &Rc<App>, list: &Box, item: Skill, w: &Workspace) {
     origin.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
     details.add(&origin);
     details.add(&clipped(item.issue().unwrap_or(&item.description), "muted"));
-    details.set_tooltip_text(Some(&format!("{}\n{}", item.source, item.description)));
+    details.describe(Some(&format!("{}\n{}", item.source, item.description)));
     line.pack_start(&details, true, true, 0);
     list.add(&line);
     let id = item.id.clone();

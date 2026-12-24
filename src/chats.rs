@@ -3,6 +3,7 @@ mod commands;
 pub mod markdown;
 mod selector;
 mod thinking;
+use crate::view::Describe;
 use crate::{
     App, highlight,
     history::{self, History, Message},
@@ -95,7 +96,7 @@ impl Chat {
         self.placeholder
             .set_text(&format!("Message {name}…   / for commands"));
         let details = format!("Change profile · {name}");
-        self.profile.set_tooltip_text(Some(&details));
+        self.profile.describe(Some(&details));
         if let Some(accessible) = self.profile.accessible() {
             accessible.set_name(&details);
         }
@@ -103,7 +104,7 @@ impl Chat {
     fn show_status(&self, text: &str) {
         let text = text.replace('\0', "�");
         self.status.set_text(&text);
-        self.status.set_tooltip_text(Some(&text));
+        self.status.describe(Some(&text));
         self.sidebar_status.set_text(&text);
     }
     fn lock(&self, busy: bool) {
@@ -372,7 +373,7 @@ fn composer(
     actions.add(&selector.row);
     let (send, _) = chat_button("start", "Send", icon(Icon::Send, 16), false);
     let (cancel, _) = chat_button("chat-stop", "Stop", icon(Icon::Stop, 16), false);
-    send.set_tooltip_text(Some("Enter to send · Shift + Enter for a new line"));
+    send.describe(Some("Enter to send · Shift + Enter for a new line"));
     for button in [&send, &cancel] {
         button.set_no_show_all(true);
         button.set_focus_on_click(false);
@@ -1100,7 +1101,7 @@ impl App {
             }
             let msg = format!("{} · {} · {state} · {}", agent.name, c.scope(), c.id);
             if w.notify {
-                self.ui.orchestrator.set_tooltip_text(Some(&msg));
+                self.ui.orchestrator.describe(Some(&msg));
                 self.ui.window.set_urgency_hint(true)
             }
             let current = self.chats.borrow().get(MAIN).cloned();

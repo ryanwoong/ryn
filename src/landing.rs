@@ -1,3 +1,4 @@
+use crate::view::Describe;
 use crate::{
     icons::{Icon, icon},
     view::{button, clipped, label, sidebar_row, styled, tool},
@@ -242,10 +243,10 @@ impl Landing {
         text.add(&clipped(&path, "muted"));
         content.add(&text);
         let open = button("project-open", &content);
-        folder.set_tooltip_text(Some(&format!("{path}\nRight-click for project options")));
-        open.set_tooltip_text(Some(&format!("{path}\nToggle sessions in the sidebar")));
+        folder.describe(Some(&format!("{path}\nRight-click for project options")));
+        open.describe(Some(&format!("{path}\nToggle sessions in the sidebar")));
         let hint = format!("Open a terminal or start a chat in {name}");
-        new_chat.set_tooltip_text(Some(&hint));
+        new_chat.describe(Some(&hint));
         let home_new_chat = tool(Icon::Plus, &hint);
         for create in [&new_chat, &home_new_chat] {
             if let Some(accessible) = create.accessible() {

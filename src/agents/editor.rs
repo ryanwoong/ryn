@@ -1,4 +1,5 @@
 use super::{AgentPanel, action, choice, show_error};
+use crate::view::Describe;
 use crate::{
     App,
     credentials::Changes,
@@ -511,7 +512,7 @@ impl App {
             generation_link.set_visible(local);
             instructions_link.set_visible(!program);
             configuration.set_visible(cli);
-            directory.set_tooltip_text(Some(kind.directory_key()));
+            directory.describe(Some(kind.directory_key()));
             executable.set_placeholder_text(Some(if program { "Command or absolute path" } else { kind.program() }));
             let slot = if program { &custom_command } else { &cli_command };
             if command.parent().as_ref() != Some(slot.upcast_ref()) {

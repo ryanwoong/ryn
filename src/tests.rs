@@ -1,4 +1,5 @@
 use super::*;
+use crate::view::Describe;
 use std::{
     fs, thread,
     time::{Duration, Instant},
@@ -1075,7 +1076,7 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     let composer = direct.page.children().last().unwrap().clone();
     let model = labeled_button(&composer, "worker").unwrap();
     wait_for(|| {
-        model.tooltip_text().as_deref() == Some("Change model · worker\n32,768 context tokens")
+        model.description().as_deref() == Some("Change model · worker\n32,768 context tokens")
     });
     let entry = find_widget::<gtk::TextView>(&composer).unwrap();
     assert_eq!(
@@ -1125,7 +1126,7 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     app.close_settings();
     assert!(has_label(profile.upcast_ref(), "ryn local"));
     assert_eq!(
-        profile.tooltip_text().as_deref(),
+        profile.description().as_deref(),
         Some("Change profile · ryn local")
     );
     assert_eq!(app.ui.page_title.text(), "ryn local");
@@ -1350,7 +1351,7 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     assert_eq!(
         labeled_button(&composer, "selected")
             .unwrap()
-            .tooltip_text()
+            .description()
             .as_deref(),
         Some("Change model · selected\n65,536 context tokens")
     );

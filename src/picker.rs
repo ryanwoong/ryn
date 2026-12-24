@@ -1,3 +1,4 @@
+use crate::view::Describe;
 use crate::{
     dialogs::Panel,
     icons::{self, Icon},
@@ -140,13 +141,13 @@ impl Browser {
             "Enter an existing folder".into()
         };
         self.status.set_text(&hint);
-        self.status.set_tooltip_text(Some(&hint));
+        self.status.describe(Some(&hint));
     }
 
     fn error(&self, reason: &str) {
         self.status.style_context().add_class("error");
         self.status.set_text(reason);
-        self.status.set_tooltip_text(Some(reason));
+        self.status.describe(Some(reason));
         self.accept.set_sensitive(false);
     }
 
@@ -265,7 +266,7 @@ pub fn choose(
     filter.set_placeholder_text(Some("Filter this folder"));
     filters.pack_start(&filter, true, true, 0);
     let hidden = styled(gtk::ToggleButton::with_label("Show hidden"), "db-action");
-    hidden.set_tooltip_text(Some("Show hidden items (Ctrl + H)"));
+    hidden.describe(Some("Show hidden items (Ctrl + H)"));
     filters.add(&hidden);
     content.add(&filters);
     let tree = rows();

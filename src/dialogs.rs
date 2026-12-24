@@ -1,3 +1,4 @@
+use crate::view::Describe;
 use crate::{
     icons::{self, Icon, icon},
     modal::attach_dialog,
@@ -370,6 +371,6 @@ fn choice_button(glyph: gtk::DrawingArea, text: &str, detail: &str, selected: bo
             accessible.set_description(detail);
         }
     }
-    option.set_tooltip_text(Some(&tooltip));
+    option.describe(Some(&tooltip));
     option
 }

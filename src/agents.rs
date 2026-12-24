@@ -1,4 +1,5 @@
 mod editor;
+use crate::view::Describe;
 use crate::{
     App, Terminal, credentials, display_path,
     icons::{self, Icon, icon},
@@ -31,7 +32,7 @@ fn action(text: &str) -> Button {
 
 fn show_error(label: &Label, error: &str) {
     label.set_text(error);
-    label.set_tooltip_text(Some(error));
+    label.describe(Some(error));
     label.show();
 }
 
@@ -217,7 +218,7 @@ impl App {
         row.add(&logo);
         let text = Box::new(Vertical, 4);
         let name = clipped(&agent.name, "profile-name");
-        name.set_tooltip_text(Some(&agent.name));
+        name.describe(Some(&agent.name));
         text.add(&name);
         let description = match (&agent.custom, agent.kind) {
             (_, Profile::Native) => agent.options.model.as_str(),
@@ -232,9 +233,9 @@ impl App {
         };
         let detail = clipped(&summary, "muted");
         detail.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        detail.set_tooltip_text(Some(&summary));
+        detail.describe(Some(&summary));
         if let Some(path) = &agent.directory {
-            detail.set_tooltip_text(Some(&display_path(path)));
+            detail.describe(Some(&display_path(path)));
         }
         text.add(&detail);
         row.pack_start(&text, true, true, 0);
@@ -300,7 +301,7 @@ impl App {
             status.add(&message);
             message.show();
             transitions::enter(&message);
-            status.set_tooltip_text(Some(tooltip));
+            status.describe(Some(tooltip));
             if !ready
                 || (matches!(result, Connection::Configured)
                     && agent.custom.as_ref().is_some_and(|c| !c.login.is_empty()))

@@ -14,6 +14,33 @@ use gtk::{
     prelude::*,
 };
 
+/// Describes a widget for screen readers. Ryn shows no hover tooltips, so
+/// details that used to pop up stay available to assistive technology.
+pub trait Describe {
+    fn describe(&self, text: Option<&str>);
+    #[cfg(test)]
+    fn description(&self) -> Option<String>;
+}
+impl<T: IsA<gtk::Widget>> Describe for T {
+    fn describe(&self, text: Option<&str>) {
+        if let Some(accessible) = self.accessible() {
+            accessible.set_description(text.unwrap_or_default());
+        }
+    }
+    #[cfg(test)]
+    fn description(&self) -> Option<String> {
+        let text = self.accessible()?.description()?.to_string();
+        (!text.is_empty()).then_some(text)
+    }
+}
+
+/// Names an icon-only control for screen readers and describes it.
+pub fn name(widget: &impl IsA<gtk::Widget>, text: &str) {
+    if let Some(accessible) = widget.accessible() {
+        accessible.set_name(text);
+    }
+}
+
 pub fn styled<T: IsA<gtk::Widget>>(widget: T, class: &str) -> T {
     widget.style_context().add_class(class);
     widget
@@ -67,7 +94,7 @@ pub fn button(class: &str, child: &impl IsA<gtk::Widget>) -> Button {
 
 pub fn tool(shape: Icon, hint: &str) -> Button {
     let button = button("tool", &icon(shape, 16));
-    button.set_tooltip_text(Some(hint));
+    name(&button, hint);
     button
 }
 
@@ -108,7 +135,7 @@ pub fn session_row(
         if let Some(accessible) = open.accessible() {
             accessible.set_name(&title);
         }
-        open.set_tooltip_text(Some(&format!("{title}\nRight-click for session options")));
+        open.describe(Some(&format!("{title}\nRight-click for session options")));
     }));
     name.set_text(title);
     let row = sidebar_row("session", &open, None);
@@ -163,7 +190,7 @@ impl View {
         let glyph = icon(shape, 19);
         self.theme_switch.add(&glyph);
         glyph.show();
-        self.theme_switch.set_tooltip_text(Some(hint));
+        name(&self.theme_switch, hint);
     }
 
     pub fn new(data: &std::path::Path) -> Self {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::view::Describe;
 use crate::{
     preferences::Section,
     skills::{self, Request, Skill},
@@ -163,7 +164,7 @@ impl Picker {
             source.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
             source.set_max_width_chars(30);
             line.add(&source);
-            line.set_tooltip_text(Some(&format!("{}\n{}", item.description, item.source)));
+            line.describe(Some(&format!("{}\n{}", item.description, item.source)));
             p.rows.add(&line);
         }
         let hint = status.as_deref().unwrap_or("No matching commands");
