@@ -126,13 +126,29 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     gtk::init().unwrap();
     crate::chats::markdown::tests::renders_markdown_blocks_as_widgets();
     crate::landing::tests::rows_keep_their_slots_until_moved();
+    git_worktrees_nest_under_their_project();
     let project = tempfile::tempdir().unwrap();
     let config = project.path().join("config");
     let app = App::new(config.clone(), project.path().join("data"));
     custom_panels(&app);
     assert!(app.ui.landing.page.is_child_visible());
     assert!(app.ui.orchestrator.is_visible());
-    let sidebar = app.ui.sidebar.child().and_downcast::<gtk::Box>().unwrap();
+    let sidebar = app.ui.side.clone();
+    // The sidebar starts at its narrowest and widens no further than the window allows.
+    assert_eq!(app.ui.set_sidebar_width(10), view::SIDEBAR_MIN);
+    assert!(app.ui.set_sidebar_width(10_000) <= app.ui.sidebar_max());
+    app.ui.set_sidebar_width(view::SIDEBAR_MIN);
+    // The resize cursor shows only while the pointer is over the sidebar's edge.
+    let handle = app.ui.sidebar_handle.clone();
+    let shared = handle.window().expect("The sidebar is realized");
+    assert!(shared.cursor().is_none());
+    let cross = |signal: &str, kind| {
+        handle.emit_by_name::<bool>(signal, &[&crossing(kind, gdk::NotifyType::Ancestor)]);
+    };
+    cross("enter-notify-event", gdk::EventType::EnterNotify);
+    assert!(shared.cursor().is_some());
+    cross("leave-notify-event", gdk::EventType::LeaveNotify);
+    assert!(shared.cursor().is_none());
     assert!(!has_label(sidebar.upcast_ref(), "Home"));
     let rows = sidebar.children();
     assert_eq!(&rows[0], app.ui.orchestrator.upcast_ref::<gtk::Widget>());
@@ -1254,6 +1270,136 @@ fn settings_records(app: &Rc<App>) {
             .unwrap()
             .is_empty()
     );
+}
+
+/// A worktree's terminals and chats sit under it, inside its project, and
+/// removing the worktree from its Git page takes them away with its folder.
+fn git_worktrees_nest_under_their_project() {
+    use crate::git::{self, Start};
+    let (root, repo) = git::tests::repository();
+    let tree = root.path().join("trees").join("feat-x");
+    git::add_worktree(&repo, &tree, "feat/x", &Start::New("main".into())).unwrap();
+    let tree = tree.canonicalize().unwrap();
+    let config = root.path().join("config");
+    projects::add(&config, &repo).unwrap();
+    let app = App::new(config, root.path().join("data"));
+    {
+        let links = app.project_links.borrow();
+        assert!(links[0].1.git.is_visible() && links[0].1.home_git.is_visible());
+    }
+    assert!(app.registered(&tree));
+    assert_eq!(git::owner(&tree).as_deref(), Some(repo.as_path()));
+    let sidebar = app.ui.landing.sidebar.clone().upcast::<gtk::Widget>();
+    // A worktree shows in the sidebar once it has a session.
+    let header = || {
+        labeled_button(&sidebar, "feat/x")
+            .and_then(|b| b.parent())
+            .is_some_and(|row| row.get_visible())
+    };
+    assert!(has_label(&sidebar, "feat/x") && !header());
+
+    app.launch(&tree, Profile::Shell.into());
+    wait_for(|| app.sessions.borrow().iter().any(|s| s.folder == tree));
+    let row = app
+        .sessions
+        .borrow()
+        .iter()
+        .find(|s| s.folder == tree)
+        .unwrap()
+        .row
+        .clone();
+    let group = session_group(&row).upcast::<gtk::Widget>();
+    let nested = group.parent().unwrap().downcast::<gtk::Box>().unwrap();
+    let items = nested.children();
+    let index = items.iter().position(|child| child == &group).unwrap();
+    assert!(has_label(&items[index - 1], "feat/x"));
+    assert!(header());
+    // The worktree's group sits in its project's group.
+    assert_eq!(
+        session_group(&nested).parent(),
+        app.project_links.borrow()[0].1.row.parent()
+    );
+
+    // The branch field lists the usual start first, finds branches as you
+    // type, and Enter picks the first match.
+    let picker = crate::repo::picker::BranchPicker::new(
+        "origin/main",
+        &["main".into(), "feat/a".into()],
+        &["origin/main".into(), "origin/feat/b".into()],
+        "origin/main",
+    );
+    let holder = gtk::Window::new(gtk::WindowType::Toplevel);
+    holder.add(&picker.widget);
+    holder.show_all();
+    assert!(!picker.list.reveals_child());
+    picker.button.emit_clicked();
+    let list = picker.list.clone().upcast::<gtk::Widget>();
+    assert!(picker.list.reveals_child());
+    for name in [
+        "main",
+        "feat/a",
+        "origin/feat/b",
+        "Branches",
+        "On the remote",
+    ] {
+        assert!(has_label(&list, name), "the branch list lacks {name}");
+    }
+    let search = find_widget::<gtk::SearchEntry>(&list).unwrap();
+    search.set_text("feat/b");
+    wait_for(|| labeled_button(&list, "feat/a").is_some_and(|b| !b.get_visible()));
+    search.emit_activate();
+    assert_eq!(picker.value(), "origin/feat/b");
+    assert!(!picker.list.reveals_child(), "picking closes the list");
+    assert!(has_label(picker.button.upcast_ref(), "origin/feat/b"));
+    holder.close();
+
+    app.open_repo(&tree);
+    let page = app.repo.borrow().clone().unwrap();
+    assert_eq!(page.project, repo);
+    assert_eq!(
+        app.ui.pages.visible_child().as_ref(),
+        Some(page.page.upcast_ref())
+    );
+    wait_for(|| {
+        has_label(page.board.upcast_ref(), "feat/x")
+            && has_label(page.board.upcast_ref(), "In progress")
+            && has_label(page.board.upcast_ref(), "No pull request yet")
+            && has_label(page.history.upcast_ref(), "First")
+    });
+
+    // Picking a card opens its details, and picking it again closes them.
+    let target = page.trees().into_iter().find(|t| !t.main).unwrap();
+    assert!(!page.panel_open());
+    assert!(click_label(page.board.upcast_ref(), "feat/x"));
+    assert!(page.panel_open());
+    let panel = page.panel.clone().upcast::<gtk::Widget>();
+    for text in ["Folder", "Based on", "Chats", "New chat"] {
+        assert!(has_label(&panel, text), "the panel lacks {text}");
+    }
+    assert!(click_label(page.board.upcast_ref(), "feat/x"));
+    assert!(!page.panel_open());
+    // A click on the board beside the cards closes the details too.
+    assert!(click_label(page.board.upcast_ref(), "feat/x"));
+    assert!(page.panel_open());
+    let mut press = gdk::Event::new(gdk::EventType::ButtonPress);
+    press
+        .downcast_mut::<gdk::EventButton>()
+        .unwrap()
+        .as_mut()
+        .button = 1;
+    let _: bool = page.outside.emit_by_name("button-press-event", &[&press]);
+    assert!(!page.panel_open());
+
+    glib::idle_add_local_once(|| {
+        let dialog = current_dialog("Remove worktree").expect("Missing removal prompt");
+        assert!(click_label(dialog.upcast_ref(), "Remove worktree"));
+    });
+    app.remove_tree(&page, &target, None);
+    assert!(app.sessions.borrow().iter().all(|s| s.folder != tree));
+    wait_for(|| !tree.exists() && !has_label(&sidebar, "feat/x"));
+    assert!(git::has_branch(&repo, "feat/x"), "an unmerged branch stays");
+    assert!(!app.registered(&tree));
+    app.ui.window.hide();
 }
 
 fn session_group(row: &gtk::Box) -> gtk::Revealer {

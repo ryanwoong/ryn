@@ -61,7 +61,7 @@ impl App {
             .borrow()
             .as_ref()
             .filter(|p| self.registered(p))
-            .map(|p| p.to_string_lossy().into_owned())
+            .map(|p| crate::git::project_of(p).to_string_lossy().into_owned())
             .unwrap_or_default();
         let project = select(
             form,

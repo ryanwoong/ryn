@@ -98,13 +98,13 @@ pub fn tool(shape: Icon, hint: &str) -> Button {
     button
 }
 
-pub fn sidebar_row(class: &str, primary: &Button, secondary: Option<&Button>) -> Box {
+pub fn sidebar_row(class: &str, primary: &Button, secondary: &[&Button]) -> Box {
     let row = styled(Box::new(Horizontal, 0), class);
     row.pack_start(primary, true, true, 0);
-    if let Some(button) = secondary {
-        row.add(button);
+    for button in secondary {
+        row.add(*button);
     }
-    for action in std::iter::once(primary).chain(secondary) {
+    for action in std::iter::once(primary).chain(secondary.iter().copied()) {
         action.connect_state_flags_changed(glib::clone!(@weak row => move |_, _| {
             let hovered = row.children().iter().any(|child| {
                 child.state_flags().contains(gtk::StateFlags::PRELIGHT)
@@ -138,7 +138,7 @@ pub fn session_row(
         open.describe(Some(&format!("{title}\nRight-click for session options")));
     }));
     name.set_text(title);
-    let row = sidebar_row("session", &open, None);
+    let row = sidebar_row("session", &open, &[]);
     (row, open, name)
 }
 
@@ -156,11 +156,20 @@ pub struct View {
     pub theme_switch: Button,
     pub sidebar: gtk::Revealer,
     pub brand: gtk::Revealer,
+    /// The sidebar's own column inside its frame, which also holds the resize handle.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub side: Box,
+    side_frame: Box,
+    brand_box: Box,
+    /// Drag to widen or narrow the sidebar; double-click for its narrowest width.
+    pub sidebar_handle: gtk::EventBox,
     pub toggle: Button,
     pub folder_name: Label,
     pub page_title: Label,
     pub shell: Button,
     pub project_crumb: Box,
+    /// The project's name in the breadcrumb, which opens its menu.
+    pub project_open: Button,
     pub landing: Landing,
     pub archive_button: Button,
     pub orchestrator: Button,
@@ -172,7 +181,37 @@ pub struct View {
     pub preferences: Button,
 }
 
+/// The sidebar's narrowest width, which its contents and the brand also need.
+pub const SIDEBAR_MIN: i32 = 217;
+/// Room the page keeps beside a widened sidebar.
+const PAGE_MIN: i32 = 560;
+
 impl View {
+    /// The widest the sidebar can be in the window's current size.
+    pub fn sidebar_max(&self) -> i32 {
+        (self.window.allocated_width() - PAGE_MIN).max(SIDEBAR_MIN)
+    }
+
+    pub fn sidebar_width(&self) -> i32 {
+        self.side_frame.allocated_width().max(SIDEBAR_MIN)
+    }
+
+    /// Widens the sidebar and the brand above it to `width`, within limits.
+    pub fn set_sidebar_width(&self, width: i32) -> i32 {
+        let max = if self.window.is_realized() {
+            self.sidebar_max()
+        } else {
+            i32::MAX
+        };
+        let width = width.min(max).max(SIDEBAR_MIN);
+        // Each change lays the whole window out again, so skip repeats.
+        if self.side_frame.size_request().0 != width {
+            self.side_frame.set_size_request(width, -1);
+            self.brand_box.set_size_request(width, -1);
+        }
+        width
+    }
+
     pub fn set_theme(&self, theme: Theme) {
         gtk::Settings::default()
             .unwrap()
@@ -211,6 +250,7 @@ impl View {
         window.set_size_request(820, 600);
         let bar = styled(Box::new(Horizontal, 0), "bar");
         let brand = styled(Box::new(Horizontal, 8), "brand");
+        let brand_box = brand.clone();
         brand.add(&icon(Mark, 22));
         brand.add(&label("ryn", "wordmark"));
         let brand = transitions::slide(&brand);
@@ -224,9 +264,14 @@ impl View {
         let page_title = label("Home", "crumb-title");
         page_title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         page_title.set_max_width_chars(32);
-        let project_crumb = Box::new(Horizontal, 10);
-        project_crumb.add(&icon(Folder, 16));
-        project_crumb.add(&folder_name);
+        let project_crumb = Box::new(Horizontal, 2);
+        let project_name = Box::new(Horizontal, 8);
+        project_name.add(&icon(Folder, 16));
+        project_name.add(&folder_name);
+        let project_open = button("crumb-link", &project_name);
+        project_open.set_focus_on_click(false);
+        project_open.set_valign(gtk::Align::Center);
+        project_crumb.add(&project_open);
         project_crumb.add(&label("/", "slash"));
         crumb.add(&project_crumb);
         crumb.add(&page_title);
@@ -262,7 +307,15 @@ impl View {
         sidebar.add(&archive_button);
         let preferences = nav(Icon::Settings, "Settings", "Ctrl ,");
         sidebar.add(&preferences);
-        let sidebar = transitions::slide(&sidebar);
+        let side = sidebar.clone();
+        let side_frame = styled(Box::new(Horizontal, 0), "sidebar-frame");
+        side_frame.pack_start(&sidebar, true, true, 0);
+        let sidebar_handle = styled(gtk::EventBox::new(), "sidebar-handle");
+        sidebar_handle.set_size_request(5, -1);
+        sidebar_handle.set_visible_window(false);
+        name(&sidebar_handle, "Resize sidebar");
+        side_frame.add(&sidebar_handle);
+        let sidebar = transitions::slide(&side_frame);
         sidebar.set_hexpand(false);
         body.add(&sidebar);
 
@@ -300,6 +353,10 @@ impl View {
             theme_switch,
             sidebar,
             brand,
+            side,
+            side_frame,
+            brand_box,
+            sidebar_handle,
             toggle,
             folder_name,
             page_title,
@@ -311,6 +368,7 @@ impl View {
             setup_profile,
             archive,
             project_crumb,
+            project_open,
             pages,
             preferences,
             settings,

@@ -108,11 +108,17 @@ impl Chat {
             let _ = sender.send(());
         }
     }
+    /// The project the chat works in. A chat in a linked worktree shares its
+    /// project's memory and settings.
     pub fn scope(&self) -> String {
         self.folder
             .as_ref()
-            .map(|p| p.to_string_lossy().into_owned())
+            .map(|p| crate::git::project_of(p).to_string_lossy().into_owned())
             .unwrap_or_else(|| MAIN.into())
+    }
+    /// The name the sidebar shows.
+    pub fn shown_title(&self) -> String {
+        self.sidebar_name.text().into()
     }
     fn update_profile_name(&self) {
         let name = &self.agent.borrow().name;
@@ -1429,7 +1435,11 @@ impl App {
         }
         let record = history::Chat {
             id: c.id.clone(),
-            folder: c.scope(),
+            // Where the chat runs, which for a worktree isn't its scope.
+            folder: c
+                .folder
+                .as_ref()
+                .map_or_else(|| MAIN.into(), |p| p.to_string_lossy().into_owned()),
             profile: agent.name.clone(),
             native_id: remote.clone(),
         };

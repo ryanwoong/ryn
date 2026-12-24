@@ -21,7 +21,11 @@ use gtk::{
     glib::{self, clone},
     prelude::*,
 };
-use std::{collections::BTreeMap, path::PathBuf, rc::Rc};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 fn clear(container: &Box) {
     for child in container.children() {
@@ -62,6 +66,29 @@ fn action(container: &Box, title: &str) -> Button {
     b.set_halign(gtk::Align::Start);
     container.add(&b);
     b
+}
+/// A folder as typed: empty, `~/…` or absolute.
+fn folder_setting(e: &Entry) -> Result<PathBuf> {
+    let text = e.text().trim().to_owned();
+    if text.is_empty() {
+        return Ok(PathBuf::new());
+    }
+    let path = match text.strip_prefix("~/") {
+        Some(rest) => glib::home_dir().join(rest),
+        None if text == "~" => glib::home_dir(),
+        None => PathBuf::from(&text),
+    };
+    if !path.is_absolute() {
+        return Err("Use a full folder path for worktrees, such as ~/worktrees.".into());
+    }
+    Ok(path)
+}
+fn shown_folder(path: &std::path::Path) -> String {
+    if path.as_os_str().is_empty() {
+        String::new()
+    } else {
+        crate::display_path(path)
+    }
 }
 fn check(container: &Box, title: &str, on: bool) -> CheckButton {
     let c = CheckButton::with_label(title);
@@ -989,10 +1016,10 @@ impl App {
                 .borrow()
                 .as_ref()
                 .filter(|p| self.registered(p))
-                .cloned()
+                .map(|p| crate::git::project_of(p))
                 .unwrap_or_else(|| paths[0].0.clone().into())
         } else {
-            PathBuf::from(target)
+            crate::git::project_of(Path::new(target))
         };
         self.picker(form, Projects, paths, &path.to_string_lossy());
         let p = w.project(&path);
@@ -1021,6 +1048,25 @@ impl App {
             p.private,
         );
         let memory = toggle(&options, "Enable project memory", !p.no_memory);
+        let own_worktrees = input(
+            &shown_folder(&p.worktrees),
+            &crate::display_path(&w.worktree_folder(&path, &self.data)),
+        );
+        let all_worktrees = input(
+            &shown_folder(&w.worktrees),
+            &crate::display_path(&self.data.join("worktrees")),
+        );
+        field_pair(
+            form,
+            [
+                ("Worktree folder", own_worktrees.upcast_ref()),
+                ("For all projects", all_worktrees.upcast_ref()),
+            ],
+        );
+        note(
+            form,
+            "New worktrees go in a folder per project inside the folder for all projects. Set this project’s own folder to keep its worktrees elsewhere, such as beside it.",
+        );
         let list = section(form, "Limit available profiles");
         note(&list, "Leave all unchecked to allow all profiles.");
         let choices = self
@@ -1041,6 +1087,7 @@ impl App {
                 instructions: content(&instructions),
                 private: private.is_active(),
                 no_memory: !memory.is_active(),
+                worktrees: folder_setting(&own_worktrees)?,
                 allowed: choices
                     .iter()
                     .filter(|(_, c)| c.is_active())
@@ -1054,6 +1101,7 @@ impl App {
                 return Err("Include the selected default in available profiles.".into());
             }
             w.projects.insert(path.clone(), project);
+            w.worktrees = folder_setting(&all_worktrees)?;
             Ok(())
         });
     }

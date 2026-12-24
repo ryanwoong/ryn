@@ -87,7 +87,7 @@ pub fn catalog(w: &Workspace, a: &Agent, main: bool, memory: bool) -> Vec<Value>
     if main {
         add(
             "projects",
-            "Registered projects, defaults and profile names. Use the full project path.",
+            "Registered projects, defaults, profile names and Git worktrees. Use the full project or worktree path.",
             &[],
             &[],
         );
@@ -496,10 +496,18 @@ impl App {
                         .filter(|a| a.kind != crate::Profile::Custom && (p.allowed.is_empty() || p.allowed.contains(&a.id)))
                         .map(|a|json!({"name":a.name,"harness":a.kind.name(),"model":a.options.model}))
                         .collect::<Vec<_>>();
+                    // Linked worktrees take a chat as their project does.
+                    let worktrees = self
+                        .worktrees
+                        .borrow()
+                        .get(path)
+                        .cloned()
+                        .unwrap_or_default();
                     projects.push(json!({
                         "project":path,
                         "default":default.map(|a|json!({"profile":a.name,"model":a.options.model})),
-                        "profiles":profiles
+                        "profiles":profiles,
+                        "worktrees":worktrees
                     }));
                 }
                 Ok(json!(projects))

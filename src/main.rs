@@ -7,6 +7,7 @@ mod clamp;
 mod credentials;
 mod dialogs;
 mod explorer;
+mod git;
 mod history;
 mod icons;
 mod landing;
@@ -17,6 +18,7 @@ mod picker;
 mod preferences;
 mod profile;
 mod projects;
+mod repo;
 mod runtime;
 mod settings;
 mod skills;
@@ -75,6 +77,12 @@ struct App {
     chats: RefCell<std::collections::HashMap<String, Rc<chats::Chat>>>,
     saved_rows: RefCell<std::collections::HashMap<String, gtk::Box>>,
     sequence: Cell<usize>,
+    /// Projects that are Git repositories, which have a Git page.
+    git_projects: RefCell<std::collections::HashSet<PathBuf>>,
+    /// Each Git project's linked worktrees shown under it in the sidebar.
+    worktrees: RefCell<std::collections::HashMap<PathBuf, Vec<PathBuf>>>,
+    /// The Git page last opened.
+    repo: RefCell<Option<Rc<repo::Page>>>,
 }
 
 fn folder_name(folder: &Path) -> String {
@@ -121,6 +129,9 @@ impl App {
             chats: Default::default(),
             saved_rows: Default::default(),
             sequence: Cell::new(0),
+            git_projects: Default::default(),
+            worktrees: Default::default(),
+            repo: Default::default(),
         });
         app.ui.set_theme(app.theme.get());
         Self::connect(&app);
@@ -134,9 +145,130 @@ impl App {
         app
     }
 
+    /// Lets the sidebar be dragged wider than its narrowest width and keeps
+    /// the width you choose.
+    fn connect_sidebar_resize(app: &Rc<Self>) {
+        let ui = &app.ui;
+        let file = app.config.join("sidebar");
+        if let Some(width) = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|w| w.trim().parse().ok())
+        {
+            ui.set_sidebar_width(width);
+        }
+        let handle = &ui.sidebar_handle;
+        // The handle draws into the sidebar's window, so the resize cursor
+        // goes on that window only while the pointer is over the handle or
+        // dragging it.
+        let over = Rc::new(Cell::new(false));
+        let dragging = Rc::new(Cell::new(false));
+        let cursor = |handle: &gtk::EventBox, resize: bool| {
+            if let Some(window) = handle.window() {
+                let shape = resize
+                    .then(|| gdk::Cursor::from_name(&handle.display(), "col-resize"))
+                    .flatten();
+                window.set_cursor(shape.as_ref());
+            }
+        };
+        handle.add_events(gdk::EventMask::ENTER_NOTIFY_MASK | gdk::EventMask::LEAVE_NOTIFY_MASK);
+        handle.connect_enter_notify_event(clone!(@strong over => move |handle, _| {
+            over.set(true);
+            cursor(handle, true);
+            Propagation::Proceed
+        }));
+        handle.connect_leave_notify_event(
+            clone!(@strong over, @strong dragging => move |handle, _| {
+                over.set(false);
+                if !dragging.get() {
+                    cursor(handle, false);
+                }
+                Propagation::Proceed
+            }),
+        );
+        // GestureDrag measures from the handle, which moves with the edge it
+        // drags, so each step would undo part of the last. The pointer's
+        // place on the screen doesn't move with it.
+        let pointer = |gesture: &gtk::GestureDrag| {
+            gesture
+                .last_event(gesture.current_sequence().as_ref())
+                .and_then(|event| event.root_coords())
+                .map(|(x, _)| x)
+        };
+        let drag = gtk::GestureDrag::new(handle);
+        // The width and the pointer's screen position when the drag began.
+        let start = Rc::new(Cell::new((0, 0.)));
+        let width_at = move |gesture: &gtk::GestureDrag, (width, x): (i32, f64)| {
+            pointer(gesture).map(|now| width + (now - x).round() as i32)
+        };
+        drag.connect_drag_begin(
+            clone!(@weak app, @strong start, @strong dragging => move |gesture, _, _| {
+                dragging.set(true);
+                start.set((app.ui.sidebar_width(), pointer(gesture).unwrap_or_default()));
+            }),
+        );
+        drag.connect_drag_update(clone!(@weak app, @strong start => move |gesture, _, _| {
+            if let Some(width) = width_at(gesture, start.get()) {
+                app.ui.set_sidebar_width(width);
+            }
+        }));
+        let save = Rc::new(move |width: i32| {
+            if let Err(e) = std::fs::create_dir_all(file.parent().unwrap())
+                .and_then(|_| std::fs::write(&file, format!("{width}\n")))
+            {
+                eprintln!("Could not save the sidebar width ({e})");
+            }
+        });
+        drag.connect_drag_end(
+            clone!(@weak app, @strong save, @strong start => move |gesture, _, _| {
+                dragging.set(false);
+                let width = width_at(gesture, start.get()).unwrap_or_else(|| app.ui.sidebar_width());
+                save(app.ui.set_sidebar_width(width));
+                if !over.get()
+                    && let Some(handle) = gesture.widget().and_downcast::<gtk::EventBox>()
+                {
+                    cursor(&handle, false);
+                }
+            }),
+        );
+        let press = gtk::GestureMultiPress::new(handle);
+        press.connect_pressed(clone!(@weak app, @strong save => move |_, presses, _, _| {
+            if presses == 2 {
+                save(app.ui.set_sidebar_width(view::SIDEBAR_MIN));
+            }
+        }));
+        // The gestures last as long as the handle.
+        handle.connect_destroy(move |_| {
+            let _ = (&drag, &press);
+        });
+        // A narrower window can't keep a sidebar wider than it has room for.
+        // The check waits until GTK has finished laying the window out.
+        let pending = Rc::new(Cell::new(false));
+        ui.window
+            .connect_size_allocate(clone!(@weak app => move |_, _| {
+                if pending.replace(true) {
+                    return;
+                }
+                glib::idle_add_local_once(clone!(@weak app, @strong pending => move || {
+                    pending.set(false);
+                    let width = app.ui.sidebar_width();
+                    if width > app.ui.sidebar_max() {
+                        app.ui.set_sidebar_width(width);
+                    }
+                }));
+            }));
+    }
+
     fn connect(app: &Rc<Self>) {
         let ui = &app.ui;
         Self::connect_general(app);
+        Self::connect_sidebar_resize(app);
+        ui.project_open
+            .connect_clicked(clone!(@weak app => move |button| {
+                let folder = app.folder.borrow().clone();
+                if let Some(path) = folder {
+                    app.project_menu(button, &path);
+                }
+            }));
         Self::connect_settings_sections(app);
         ui.orchestrator
             .connect_clicked(clone!(@weak app=>move |_| app.open_main()));
@@ -230,12 +362,19 @@ impl App {
             gdk::keys::constants::N => {
                 let folder = self.folder.borrow().clone();
                 if let Some(path) = folder.filter(|path| self.registered(path)) {
-                    self.project_menu(&self.ui.project_crumb, &path);
+                    self.project_menu(&self.ui.project_open, &path);
                 } else {
                     self.go_home();
                 }
             }
             gdk::keys::constants::T => self.open_shell(),
+            gdk::keys::constants::G => {
+                let folder = self.folder.borrow().clone();
+                match folder.filter(|path| self.git_project(path).is_some()) {
+                    Some(path) => self.open_repo(&path),
+                    None => self.go_home(),
+                }
+            }
             gdk::keys::constants::W => {
                 let id = self
                     .sessions
@@ -325,6 +464,11 @@ impl App {
                     clone!(@weak app, @strong path => move |button| app.project_menu(button, &path)),
                 );
             }
+            for button in [&link.git, &link.home_git] {
+                button.connect_clicked(
+                    clone!(@weak app, @strong path => move |_| app.open_repo(&path)),
+                );
+            }
             let folder = &link.folder;
             link.home_folder
                 .connect_clicked(clone!(@weak app, @weak folder => move |_| {
@@ -353,6 +497,8 @@ impl App {
             links.push((path, link));
         }
         landing.arrange(&links);
+        drop(links);
+        self.scan_worktrees();
     }
 
     /// Loads the saved sidebar order and keeps it saved as rows move.
@@ -374,11 +520,13 @@ impl App {
         });
     }
 
+    /// Whether `folder` is a project on Home or a linked worktree of one.
     fn registered(&self, folder: &Path) -> bool {
+        let project = git::project_of(folder);
         self.project_links
             .borrow()
             .iter()
-            .any(|(path, _)| path == folder)
+            .any(|(path, _)| *path == project)
     }
 
     fn focus_project(&self, path: &Path) {
@@ -465,8 +613,18 @@ impl App {
             return;
         };
         self.ui.landing.expand(folder);
-        ui.folder_name.set_text(&folder_name(folder));
-        ui.folder_name.describe(Some(&folder.to_string_lossy()));
+        match git::owner(folder) {
+            Some(project) => ui.folder_name.set_text(&format!(
+                "{} · {}",
+                folder_name(&project),
+                folder_name(folder)
+            )),
+            None => ui.folder_name.set_text(&folder_name(folder)),
+        }
+        ui.project_open.describe(Some(&format!(
+            "{}\nOpen a terminal, start a chat or see the project’s options",
+            folder.to_string_lossy()
+        )));
     }
 
     fn show_session(&self, id: usize) {
@@ -610,9 +768,16 @@ impl App {
             menu.add(icons::Icon::Plus, "Add profile…")
                 .connect_clicked(clone!(@weak app => move |_| app.create_profile()));
         }
+        if self.git_project(path).is_some() {
+            menu.add(icons::Icon::Branch, "Worktrees and history")
+                .connect_clicked(
+                    clone!(@weak app, @strong folder => move |_| app.open_repo(&folder)),
+                );
+        }
+        let project = git::project_of(path);
         menu.add(icons::Icon::Settings, "Project defaults…")
             .connect_clicked(clone!(@weak app => move |_| {
-                app.open_workspace_settings(preferences::Section::Projects, &folder.to_string_lossy());
+                app.open_workspace_settings(preferences::Section::Projects, &project.to_string_lossy());
             }));
         menu.open();
     }
