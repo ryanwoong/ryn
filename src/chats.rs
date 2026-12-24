@@ -22,6 +22,13 @@ use serde_json::json;
 use std::{cell::RefCell, path::PathBuf, rc::Rc};
 use tokio::sync::oneshot;
 
+/// The assistant reply that is still streaming in.
+struct Live {
+    body: gtk::Box,
+    text: String,
+    queued: bool,
+}
+
 pub struct Chat {
     pub id: String,
     pub folder: Option<PathBuf>,
@@ -37,7 +44,10 @@ pub struct Chat {
     selector: Rc<Selector>,
     status: gtk::Label,
     sidebar_status: gtk::Label,
-    transcript: gtk::TextView,
+    transcript: gtk::Box,
+    follow: std::cell::Cell<bool>,
+    anchor: std::cell::Cell<Option<f64>>,
+    live: RefCell<Option<Live>>,
     older: gtk::Button,
     first: std::cell::Cell<i64>,
 
@@ -113,32 +123,139 @@ impl Chat {
             &buffer.iter_at_offset(previous.entry.buffer().unwrap().cursor_position()),
         );
     }
-    fn append(&self, text: &str) {
-        let buf = self.transcript.buffer().unwrap();
-        let mut end = buf.end_iter();
-        buf.insert(&mut end, &text.replace('\0', "�"));
-        self.transcript.scroll_to_iter(&mut end, 0., false, 0., 1.);
+    /// Adds one message bubble at `index`, or at the end.
+    fn bubble(&self, role: &str, text: &str, index: Option<i32>) -> gtk::Box {
+        let (row, body) = message(role, text, &self.agent.borrow().name);
+        self.transcript.add(&row);
+        if let Some(index) = index {
+            self.transcript.reorder_child(&row, index);
+        }
+        row.show_all();
+        body
+    }
+    /// Shows the user's message and an empty reply that `stream` fills in.
+    fn begin(&self, message: &str) {
+        self.follow.set(true);
+        self.bubble("user", message, None);
+        let body = self.bubble("assistant", "", None);
+        body.add(&label("…", "message-typing"));
+        body.show_all();
+        self.live.replace(Some(Live {
+            body,
+            text: String::new(),
+            queued: false,
+        }));
+    }
+    /// Appends streamed text, re-rendering the reply at most every 60 ms.
+    fn stream(self: &Rc<Self>, delta: &str) {
+        let mut live = self.live.borrow_mut();
+        let Some(live) = live.as_mut() else { return };
+        live.text.push_str(delta);
+        if std::mem::replace(&mut live.queued, true) {
+            return;
+        }
+        let chat = Rc::downgrade(self);
+        glib::timeout_add_local_once(std::time::Duration::from_millis(60), move || {
+            let Some(chat) = chat.upgrade() else { return };
+            if let Some(live) = chat.live.borrow_mut().as_mut() {
+                live.queued = false;
+                markdown::render(&live.body, &live.text);
+            };
+        });
+    }
+    fn notice(&self, text: &str) {
+        self.bubble("error", text, None);
     }
     fn render(&self, db: &History, before: i64) -> Result<()> {
         let rows = db.recent(&self.id, before, 40)?;
-        let buf = self.transcript.buffer().unwrap();
         if before == i64::MAX {
-            buf.set_text("");
+            self.live.take();
+            for child in self.transcript.children() {
+                self.transcript.remove(&child);
+            }
+            self.follow.set(true);
+        } else {
+            let adjustment = self.scroll_adjustment();
+            self.follow.set(false);
+            self.anchor
+                .set(Some(adjustment.upper() - adjustment.value()));
         }
-        let mut iter = buf.start_iter();
-        for m in &rows {
-            let author = if m.role == "user" { "You" } else { "Assistant" };
-            buf.insert_markup(&mut iter, &format!("<b>{author}</b>\n"));
-            buf.insert(&mut iter, &format!("{}\n\n", m.text.replace('\0', "�")));
+        for (i, m) in rows.iter().enumerate() {
+            self.bubble(&m.role, &m.text, Some(i as i32));
         }
         let first = rows.first().map_or(0, |m| m.position);
         self.first.set(first);
         self.older.set_visible(first > 1);
-        if before == i64::MAX {
-            self.transcript.scroll_to_iter(&mut iter, 0., false, 0., 1.);
-        }
         Ok(())
     }
+    fn scroll_adjustment(&self) -> gtk::Adjustment {
+        self.transcript
+            .ancestor(gtk::ScrolledWindow::static_type())
+            .and_downcast::<gtk::ScrolledWindow>()
+            .map(|s| s.vadjustment())
+            .unwrap_or_else(|| gtk::Adjustment::new(0., 0., 0., 0., 0., 0.))
+    }
+    fn rename_authors(&self, name: &str) {
+        for row in self.transcript.children() {
+            let Some(row) = row.downcast_ref::<gtk::Box>() else {
+                continue;
+            };
+            for child in row.children() {
+                if let Some(author) = child.downcast_ref::<gtk::Label>()
+                    && author.style_context().has_class("message-author")
+                {
+                    author.set_text(name);
+                }
+            }
+        }
+    }
+}
+/// Builds one chat bubble row and returns it with the bubble's body.
+/// Assistant replies render as markdown; user text is shown as typed.
+pub fn message(role: &str, text: &str, author: &str) -> (gtk::Box, gtk::Box) {
+    let text = text.replace('\0', "�");
+    let kind = match role {
+        "user" if text.starts_with("[Ryn event]") => "event",
+        "user" => "user",
+        "error" => "error",
+        _ => "assistant",
+    };
+    let row = styled(gtk::Box::new(Vertical, 4), "message");
+    row.style_context().add_class(&format!("message-{kind}"));
+    row.set_halign(match kind {
+        "user" => gtk::Align::End,
+        "event" => gtk::Align::Center,
+        _ => gtk::Align::Start,
+    });
+    if kind == "assistant" {
+        row.add(&label(author, "message-author"));
+    }
+    let body = styled(gtk::Box::new(Vertical, 8), "message-bubble");
+    match kind {
+        "assistant" => markdown::render(&body, &text),
+        "user" => body.add(&markdown::plain(&text, "md-paragraph")),
+        _ => {
+            let note = markdown::plain(&text, "md-paragraph");
+            note.set_justify(gtk::Justification::Center);
+            body.add(&note);
+        }
+    }
+    row.add(&body);
+    (row, body)
+}
+/// Builds the scrolling transcript, keeping it pinned to the newest message
+/// unless the reader has scrolled up.
+fn transcript() -> (gtk::ScrolledWindow, gtk::Box) {
+    let messages = styled(gtk::Box::new(Vertical, 14), "transcript");
+    messages.set_valign(gtk::Align::End);
+    let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    scroll.set_min_content_height(100);
+    scroll.add(&messages);
+    if let Some(viewport) = scroll.child().and_downcast::<gtk::Viewport>() {
+        viewport.set_shadow_type(gtk::ShadowType::None);
+    }
+    (scroll, messages)
 }
 fn chat_button(
     class: &str,
@@ -345,6 +462,7 @@ impl App {
             agent.name.clone_from(&profile.name);
             drop(agent);
             chat.update_profile_name();
+            chat.rename_authors(&profile.name);
             if chat.folder.is_some() && visible.as_ref() == Some(chat.page.upcast_ref()) {
                 self.ui.page_title.set_text(&chat.sidebar_name.text());
             }
@@ -442,11 +560,7 @@ impl App {
             top.add(&tasks);
         }
         page.add(&top);
-        let (scroll, transcript) = text_area(100);
-        transcript.style_context().add_class("transcript");
-        transcript.set_pixels_below_lines(4);
-        transcript.set_editable(false);
-        transcript.set_cursor_visible(false);
+        let (scroll, transcript) = transcript();
         page.pack_start(&scroll, true, true, 0);
         let selector = Selector::new(&agent);
         let placeholder = label("", "chat-placeholder");
@@ -474,6 +588,9 @@ impl App {
             status,
             sidebar_status,
             transcript,
+            follow: std::cell::Cell::new(true),
+            anchor: Default::default(),
+            live: Default::default(),
             older: older.clone(),
             first: Default::default(),
             picker,
@@ -485,6 +602,19 @@ impl App {
             pending: Default::default(),
         });
         c.update_profile_name();
+        let adjustment = scroll.vadjustment();
+        adjustment.connect_value_changed(clone!(@weak c => move |a| {
+            if c.anchor.get().is_none() {
+                c.follow.set(a.value() >= a.upper() - a.page_size() - 24.);
+            }
+        }));
+        adjustment.connect_changed(clone!(@weak c => move |a| {
+            if let Some(offset) = c.anchor.take() {
+                a.set_value(a.upper() - offset);
+            } else if c.follow.get() {
+                a.set_value(a.upper() - a.page_size());
+            }
+        }));
         c.render(&db, i64::MAX)?;
         let app = self;
         older.connect_clicked(clone!(@weak app, @weak c => move |_| {
@@ -770,7 +900,7 @@ impl App {
         let (cancel, stop) = oneshot::channel();
         c.running.replace(Some(cancel));
         c.lock(true);
-        c.append(&format!("You\n{message}\n\n{}\n", agent.name));
+        c.begin(&message);
         let summarize = memory && w.summaries;
         Turn {
             agent,
@@ -796,7 +926,7 @@ impl App {
                 let Some(app) = weak.upgrade() else { return };
                 match event {
                     Event::Bridge(activity) => app.ui.settings.bridge.update(&c.id, activity),
-                    Event::Delta(s) => c.append(&s),
+                    Event::Delta(s) => c.stream(&s),
                     Event::Progress(s) => c.show_status(&s),
                     Event::Approval(msg, tx) => {
                         if tx.is_closed() || c.running.borrow().is_none() {
@@ -884,7 +1014,7 @@ impl App {
         )?;
         c.render(&db, i64::MAX)?;
         if let Err(e) = &result {
-            c.append(&format!("{e}\n\n"))
+            c.notice(e)
         }
         c.show_status(state);
         if c.delegated {

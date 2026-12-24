@@ -1544,16 +1544,7 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
             .unwrap(),
         "Unsent draft"
     );
-    let transcript = find_widget::<gtk::TextView>(switched.page.upcast_ref())
-        .unwrap()
-        .buffer()
-        .unwrap();
-    assert!(
-        transcript
-            .text(&transcript.start_iter(), &transcript.end_iter(), false)
-            .unwrap()
-            .contains("Continued")
-    );
+    assert!(has_label(switched.page.upcast_ref(), "Continued"));
     wait_for(|| !menu.is_mapped());
     assert!(click_label(switched.page.upcast_ref(), &other.name));
     let menu = gtk::grab_get_current().unwrap();
