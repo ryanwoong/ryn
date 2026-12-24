@@ -903,6 +903,7 @@ impl App {
         c.begin(&message);
         let summarize = memory && w.summaries;
         Turn {
+            limits: c.selector.limits(&agent.options.model),
             agent,
             workspace: w,
             config: self.config.clone(),

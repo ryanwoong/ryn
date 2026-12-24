@@ -24,6 +24,8 @@ pub struct Turn {
     pub context: String,
     pub command: Option<crate::skills::Request>,
     pub tools: Vec<Value>,
+    /// Token limits the provider reported for this model, if any.
+    pub limits: models::Limits,
     pub events: Events,
 }
 #[derive(Default)]

@@ -21,7 +21,7 @@ pub struct Model {
     pub limits: Limits,
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Limits {
     pub context: Option<u32>,
     pub input: Option<u32>,

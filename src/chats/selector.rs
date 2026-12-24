@@ -96,6 +96,16 @@ impl Selector {
         agent
     }
 
+    /// Token limits of `model` from the loaded catalog, if it has them.
+    pub fn limits(&self, model: &str) -> models::Limits {
+        self.catalog
+            .borrow()
+            .as_ref()
+            .and_then(|list| list.lookup(model))
+            .map(|m| m.limits)
+            .unwrap_or_default()
+    }
+
     fn update(&self) {
         let selected = self.selected.borrow();
         let catalog = self.catalog.borrow();

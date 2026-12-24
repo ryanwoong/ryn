@@ -433,6 +433,7 @@ mod tests {
             context: "saved notes".into(),
             history: vec![],
             tools: vec![],
+            limits: Default::default(),
             remote: "prior".into(),
         };
         run(async {
