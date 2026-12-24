@@ -8,7 +8,7 @@ use gtk::{
 };
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
-const CODE_SPAN: &str = r##"<span font_family="JetBrains Mono, monospace" size="92%" background="#8a8a9a" bgalpha="22%">"##;
+const CODE_SPAN: &str = r##"<span font_family="JetBrains Mono, monospace" size="90%" background="#8a8a9a" bgalpha="16%">"##;
 
 /// Replaces the contents of `target` with widgets rendered from `source`.
 pub fn render(target: &gtk::Box, source: &str) {
@@ -31,8 +31,13 @@ pub fn render(target: &gtk::Box, source: &str) {
 /// A wrapping, selectable label for plain text such as user messages.
 pub fn plain(text: &str, class: &str) -> gtk::Label {
     let label = text_label(class);
-    label.set_text(text);
+    label.set_markup(&spaced(&markup_escape_text(text)));
     label
+}
+
+/// Opens up line spacing for easier reading, as chat apps do for prose.
+fn spaced(markup: &str) -> String {
+    format!("<span line_height=\"1.3\">{markup}</span>")
 }
 
 struct Table {
@@ -103,7 +108,7 @@ impl Renderer {
             return None;
         }
         let label = text_label(class);
-        label.set_markup(markup.trim_end());
+        label.set_markup(&spaced(markup.trim_end()));
         if self.table.is_none() {
             self.block().add(&label);
         }
@@ -149,7 +154,7 @@ impl Renderer {
             }
             Event::TaskListMarker(done) => {
                 if let Some(marker) = self.markers.last() {
-                    marker.set_text(if done { "☑" } else { "☐" });
+                    marker.set_markup(&spaced(if done { "☑" } else { "☐" }));
                     marker.style_context().add_class("md-task");
                 }
             }
@@ -197,7 +202,7 @@ impl Renderer {
             }
             Tag::Item => {
                 self.flush("md-paragraph");
-                let marker = match self.lists.last_mut() {
+                let marker_text = match self.lists.last_mut() {
                     Some(Some(n)) => {
                         *n += 1;
                         format!("{}.", *n - 1)
@@ -205,7 +210,8 @@ impl Renderer {
                     _ => "•".into(),
                 };
                 let row = styled(gtk::Box::new(Horizontal, 8), "md-item");
-                let marker = styled(gtk::Label::new(Some(&marker)), "md-marker");
+                let marker = styled(gtk::Label::new(None), "md-marker");
+                marker.set_markup(&spaced(&marker_text));
                 marker.set_valign(gtk::Align::Start);
                 marker.set_yalign(0.);
                 row.add(&marker);

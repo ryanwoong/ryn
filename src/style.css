@@ -789,11 +789,10 @@ window.ryn decoration {
   padding: 4px;
 }
 .ryn .transcript {
-  padding: 18px 6px 10px;
+  padding: 28px 0 24px;
   font-size: 15px;
 }
 .ryn .message-author {
-  margin-left: 6px;
   font-size: 12px;
   font-weight: 600;
   color: @ryn_muted;
@@ -803,21 +802,18 @@ window.ryn decoration {
   border-radius: 18px;
 }
 .ryn .message-user {
-  margin-left: 72px;
+  margin-left: 96px;
 }
 .ryn .message-user .message-bubble {
-  background: @ryn_primary;
-  color: @ryn_primary_text;
-  border-bottom-right-radius: 6px;
-}
-.ryn .message-assistant {
-  margin-right: 48px;
+  padding: 10px 18px;
+  border-radius: 22px;
+  background: @ryn_session;
+  color: @ryn_text;
 }
 .ryn .message-assistant .message-bubble {
-  background: @ryn_sidebar;
+  padding: 0;
+  border-radius: 0;
   color: @ryn_text;
-  border: 1px solid @ryn_divider;
-  border-bottom-left-radius: 6px;
 }
 .ryn .message-error .message-bubble {
   background: alpha(@ryn_danger, 0.08);
@@ -838,16 +834,11 @@ window.ryn decoration {
 .ryn .message-bubble label selection {
   background: alpha(@ryn_focus, 0.35);
 }
-.ryn .message-user .message-bubble label selection {
-  background: alpha(@ryn_primary_text, 0.3);
-  color: @ryn_primary_text;
-}
+
 .ryn .message-bubble link {
   color: @ryn_link;
 }
-.ryn .message-user .message-bubble link {
-  color: @ryn_primary_text;
-}
+
 .ryn .md-h1 {
   font-size: 21px;
   font-weight: 700;
@@ -882,9 +873,13 @@ window.ryn decoration {
   background: @ryn_divider;
 }
 .ryn .md-code {
-  background: @ryn_canvas;
+  background: @ryn_sidebar;
   border: 1px solid @ryn_border;
   border-radius: 10px;
+}
+.ryn .md-code scrolledwindow,
+.ryn .md-code viewport {
+  background: transparent;
 }
 .ryn .md-code-header {
   padding: 4px 6px 4px 12px;
@@ -927,11 +922,10 @@ window.ryn decoration {
 }
 
 .ryn .chat-page {
-  padding: 16px 26px 24px;
+  padding: 12px 0 20px;
 }
 .ryn .chat-toolbar {
-  border-bottom: 1px solid @ryn_divider;
-  padding-bottom: 14px;
+  padding-bottom: 2px;
 }
 .ryn .chat-control {
   padding: 0 12px;
@@ -976,7 +970,7 @@ window.ryn decoration {
   padding: 4px;
   background: @ryn_card;
   border: 1px solid @ryn_card_border;
-  border-radius: 16px;
+  border-radius: 24px;
   box-shadow: 0 2px 9px alpha(@ryn_shadow, 0.12);
 }
 .ryn .project-chat .chat-composer.selected,

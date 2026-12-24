@@ -225,7 +225,8 @@ pub fn message(role: &str, text: &str, author: &str) -> (gtk::Box, gtk::Box) {
     row.set_halign(match kind {
         "user" => gtk::Align::End,
         "event" => gtk::Align::Center,
-        _ => gtk::Align::Start,
+        "error" => gtk::Align::Start,
+        _ => gtk::Align::Fill,
     });
     if kind == "assistant" {
         row.add(&label(author, "message-author"));
@@ -243,15 +244,23 @@ pub fn message(role: &str, text: &str, author: &str) -> (gtk::Box, gtk::Box) {
     row.add(&body);
     (row, body)
 }
+/// Centers `child` in the reading column, keeping a gutter on narrow windows.
+fn column(child: &impl IsA<gtk::Widget>) -> crate::clamp::Clamp {
+    let clamp = crate::clamp::Clamp::new(child, crate::clamp::COLUMN);
+    clamp.set_margin_start(24);
+    clamp.set_margin_end(24);
+    clamp
+}
 /// Builds the scrolling transcript, keeping it pinned to the newest message
-/// unless the reader has scrolled up.
+/// unless the reader has scrolled up. The scrollbar stays at the window edge
+/// while messages sit in the centered column.
 fn transcript() -> (gtk::ScrolledWindow, gtk::Box) {
-    let messages = styled(gtk::Box::new(Vertical, 14), "transcript");
-    messages.set_valign(gtk::Align::End);
+    let messages = styled(gtk::Box::new(Vertical, 24), "transcript");
+    messages.set_valign(gtk::Align::Start);
     let scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
     scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroll.set_min_content_height(100);
-    scroll.add(&messages);
+    scroll.add(&column(&messages));
     if let Some(viewport) = scroll.child().and_downcast::<gtk::Viewport>() {
         viewport.set_shadow_type(gtk::ShadowType::None);
     }
@@ -559,15 +568,15 @@ impl App {
             );
             top.add(&tasks);
         }
-        page.add(&top);
+        page.add(&column(&top));
         let (scroll, transcript) = transcript();
         page.pack_start(&scroll, true, true, 0);
         let selector = Selector::new(&agent);
         let placeholder = label("", "chat-placeholder");
         let (composer, entry, send, cancel) = composer(&placeholder, &profile, &selector);
         let picker = Picker::new();
-        page.add(&picker.scroll);
-        page.add(&composer);
+        page.add(&column(&picker.scroll));
+        page.add(&column(&composer));
         let sidebar_status = label("", "session-status");
         sidebar_status.set_max_width_chars(9);
         sidebar_status.set_ellipsize(gtk::pango::EllipsizeMode::End);

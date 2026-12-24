@@ -2,6 +2,7 @@ mod agents;
 mod archive;
 mod capture;
 mod chats;
+mod clamp;
 mod credentials;
 mod dialogs;
 mod explorer;
@@ -825,6 +826,10 @@ fn main() {
     if gtk::init().is_err() {
         eprintln!("ryn requires a graphical desktop session.");
         std::process::exit(1);
+    }
+    // Chat text is selectable; keyboard focus shouldn't select a whole message.
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_label_select_on_focus(false);
     }
     let app = App::new(
         glib::user_config_dir().join("ryn"),
