@@ -133,9 +133,16 @@ impl Chain {
             }
         }
         chain.record.borrow_mut().seconds = record.seconds;
-        header.connect_clicked(glib::clone!(@weak chain => move |_| {
-            chain.reveal(!chain.revealer.reveals_child());
-        }));
+        // Saved chains are drawn and dropped, so toggling holds only the widgets.
+        let (revealer, open, closed) = (&chain.revealer, &chain.open, &chain.closed);
+        header.connect_clicked(
+            glib::clone!(@weak revealer, @weak open, @weak closed => move |_| {
+                let show = !revealer.reveals_child();
+                revealer.set_reveal_child(show);
+                open.set_visible(show);
+                closed.set_visible(!show);
+            }),
+        );
         chain
     }
 

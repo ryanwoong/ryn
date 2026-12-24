@@ -1527,6 +1527,21 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
         parent.page.upcast_ref(),
         "Checking the assignment."
     ));
+    // The reply was drawn again from ryn.db; its saved steps still open and close.
+    let steps = labeled_button(parent.page.upcast_ref(), "Thought briefly").unwrap();
+    let revealer = steps
+        .parent()
+        .and_downcast::<gtk::Container>()
+        .unwrap()
+        .children()
+        .into_iter()
+        .find_map(|child| child.downcast::<gtk::Revealer>().ok())
+        .unwrap();
+    assert!(!revealer.reveals_child());
+    steps.emit_clicked();
+    assert!(revealer.reveals_child());
+    steps.emit_clicked();
+    assert!(!revealer.reveals_child());
     fixture.join().unwrap();
 
     let draft = |chat: &chats::Chat| {
