@@ -134,9 +134,123 @@ impl App {
         app
     }
 
+    /// Lets the sidebar be dragged wider than its narrowest width and keeps
+    /// the width you choose.
+    fn connect_sidebar_resize(app: &Rc<Self>) {
+        let ui = &app.ui;
+        let file = app.config.join("sidebar");
+        if let Some(width) = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|w| w.trim().parse().ok())
+        {
+            ui.set_sidebar_width(width);
+        }
+        let handle = &ui.sidebar_handle;
+        // The handle draws into the sidebar's window, so the resize cursor
+        // goes on that window only while the pointer is over the handle or
+        // dragging it.
+        let over = Rc::new(Cell::new(false));
+        let dragging = Rc::new(Cell::new(false));
+        let cursor = |handle: &gtk::EventBox, resize: bool| {
+            if let Some(window) = handle.window() {
+                let shape = resize
+                    .then(|| gdk::Cursor::from_name(&handle.display(), "col-resize"))
+                    .flatten();
+                window.set_cursor(shape.as_ref());
+            }
+        };
+        handle.add_events(gdk::EventMask::ENTER_NOTIFY_MASK | gdk::EventMask::LEAVE_NOTIFY_MASK);
+        handle.connect_enter_notify_event(clone!(@strong over => move |handle, _| {
+            over.set(true);
+            cursor(handle, true);
+            Propagation::Proceed
+        }));
+        handle.connect_leave_notify_event(
+            clone!(@strong over, @strong dragging => move |handle, _| {
+                over.set(false);
+                if !dragging.get() {
+                    cursor(handle, false);
+                }
+                Propagation::Proceed
+            }),
+        );
+        // GestureDrag measures from the handle, which moves with the edge it
+        // drags, so each step would undo part of the last. The pointer's
+        // place on the screen doesn't move with it.
+        let pointer = |gesture: &gtk::GestureDrag| {
+            gesture
+                .last_event(gesture.current_sequence().as_ref())
+                .and_then(|event| event.root_coords())
+                .map(|(x, _)| x)
+        };
+        let drag = gtk::GestureDrag::new(handle);
+        // The width and the pointer's screen position when the drag began.
+        let start = Rc::new(Cell::new((0, 0.)));
+        let width_at = move |gesture: &gtk::GestureDrag, (width, x): (i32, f64)| {
+            pointer(gesture).map(|now| width + (now - x).round() as i32)
+        };
+        drag.connect_drag_begin(
+            clone!(@weak app, @strong start, @strong dragging => move |gesture, _, _| {
+                dragging.set(true);
+                start.set((app.ui.sidebar_width(), pointer(gesture).unwrap_or_default()));
+            }),
+        );
+        drag.connect_drag_update(clone!(@weak app, @strong start => move |gesture, _, _| {
+            if let Some(width) = width_at(gesture, start.get()) {
+                app.ui.set_sidebar_width(width);
+            }
+        }));
+        let save = Rc::new(move |width: i32| {
+            if let Err(e) = std::fs::create_dir_all(file.parent().unwrap())
+                .and_then(|_| std::fs::write(&file, format!("{width}\n")))
+            {
+                eprintln!("Could not save the sidebar width ({e})");
+            }
+        });
+        drag.connect_drag_end(
+            clone!(@weak app, @strong save, @strong start => move |gesture, _, _| {
+                dragging.set(false);
+                let width = width_at(gesture, start.get()).unwrap_or_else(|| app.ui.sidebar_width());
+                save(app.ui.set_sidebar_width(width));
+                if !over.get()
+                    && let Some(handle) = gesture.widget().and_downcast::<gtk::EventBox>()
+                {
+                    cursor(&handle, false);
+                }
+            }),
+        );
+        let press = gtk::GestureMultiPress::new(handle);
+        press.connect_pressed(clone!(@weak app, @strong save => move |_, presses, _, _| {
+            if presses == 2 {
+                save(app.ui.set_sidebar_width(view::SIDEBAR_MIN));
+            }
+        }));
+        // The gestures last as long as the handle.
+        handle.connect_destroy(move |_| {
+            let _ = (&drag, &press);
+        });
+        // A narrower window can't keep a sidebar wider than it has room for.
+        // The check waits until GTK has finished laying the window out.
+        let pending = Rc::new(Cell::new(false));
+        ui.window
+            .connect_size_allocate(clone!(@weak app => move |_, _| {
+                if pending.replace(true) {
+                    return;
+                }
+                glib::idle_add_local_once(clone!(@weak app, @strong pending => move || {
+                    pending.set(false);
+                    let width = app.ui.sidebar_width();
+                    if width > app.ui.sidebar_max() {
+                        app.ui.set_sidebar_width(width);
+                    }
+                }));
+            }));
+    }
+
     fn connect(app: &Rc<Self>) {
         let ui = &app.ui;
         Self::connect_general(app);
+        Self::connect_sidebar_resize(app);
         Self::connect_settings_sections(app);
         ui.orchestrator
             .connect_clicked(clone!(@weak app=>move |_| app.open_main()));

@@ -132,7 +132,22 @@ fn four_interactive_terminals_keep_separate_working_directories() {
     custom_panels(&app);
     assert!(app.ui.landing.page.is_child_visible());
     assert!(app.ui.orchestrator.is_visible());
-    let sidebar = app.ui.sidebar.child().and_downcast::<gtk::Box>().unwrap();
+    let sidebar = app.ui.side.clone();
+    // The sidebar starts at its narrowest and widens no further than the window allows.
+    assert_eq!(app.ui.set_sidebar_width(10), view::SIDEBAR_MIN);
+    assert!(app.ui.set_sidebar_width(10_000) <= app.ui.sidebar_max());
+    app.ui.set_sidebar_width(view::SIDEBAR_MIN);
+    // The resize cursor shows only while the pointer is over the sidebar's edge.
+    let handle = app.ui.sidebar_handle.clone();
+    let shared = handle.window().expect("The sidebar is realized");
+    assert!(shared.cursor().is_none());
+    let cross = |signal: &str, kind| {
+        handle.emit_by_name::<bool>(signal, &[&crossing(kind, gdk::NotifyType::Ancestor)]);
+    };
+    cross("enter-notify-event", gdk::EventType::EnterNotify);
+    assert!(shared.cursor().is_some());
+    cross("leave-notify-event", gdk::EventType::LeaveNotify);
+    assert!(shared.cursor().is_none());
     assert!(!has_label(sidebar.upcast_ref(), "Home"));
     let rows = sidebar.children();
     assert_eq!(&rows[0], app.ui.orchestrator.upcast_ref::<gtk::Widget>());

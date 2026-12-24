@@ -156,6 +156,13 @@ pub struct View {
     pub theme_switch: Button,
     pub sidebar: gtk::Revealer,
     pub brand: gtk::Revealer,
+    /// The sidebar's own column inside its frame, which also holds the resize handle.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub side: Box,
+    side_frame: Box,
+    brand_box: Box,
+    /// Drag to widen or narrow the sidebar; double-click for its narrowest width.
+    pub sidebar_handle: gtk::EventBox,
     pub toggle: Button,
     pub folder_name: Label,
     pub page_title: Label,
@@ -172,7 +179,37 @@ pub struct View {
     pub preferences: Button,
 }
 
+/// The sidebar's narrowest width, which its contents and the brand also need.
+pub const SIDEBAR_MIN: i32 = 217;
+/// Room the page keeps beside a widened sidebar.
+const PAGE_MIN: i32 = 560;
+
 impl View {
+    /// The widest the sidebar can be in the window's current size.
+    pub fn sidebar_max(&self) -> i32 {
+        (self.window.allocated_width() - PAGE_MIN).max(SIDEBAR_MIN)
+    }
+
+    pub fn sidebar_width(&self) -> i32 {
+        self.side_frame.allocated_width().max(SIDEBAR_MIN)
+    }
+
+    /// Widens the sidebar and the brand above it to `width`, within limits.
+    pub fn set_sidebar_width(&self, width: i32) -> i32 {
+        let max = if self.window.is_realized() {
+            self.sidebar_max()
+        } else {
+            i32::MAX
+        };
+        let width = width.min(max).max(SIDEBAR_MIN);
+        // Each change lays the whole window out again, so skip repeats.
+        if self.side_frame.size_request().0 != width {
+            self.side_frame.set_size_request(width, -1);
+            self.brand_box.set_size_request(width, -1);
+        }
+        width
+    }
+
     pub fn set_theme(&self, theme: Theme) {
         gtk::Settings::default()
             .unwrap()
@@ -211,6 +248,7 @@ impl View {
         window.set_size_request(820, 600);
         let bar = styled(Box::new(Horizontal, 0), "bar");
         let brand = styled(Box::new(Horizontal, 8), "brand");
+        let brand_box = brand.clone();
         brand.add(&icon(Mark, 22));
         brand.add(&label("ryn", "wordmark"));
         let brand = transitions::slide(&brand);
@@ -262,7 +300,15 @@ impl View {
         sidebar.add(&archive_button);
         let preferences = nav(Icon::Settings, "Settings", "Ctrl ,");
         sidebar.add(&preferences);
-        let sidebar = transitions::slide(&sidebar);
+        let side = sidebar.clone();
+        let side_frame = styled(Box::new(Horizontal, 0), "sidebar-frame");
+        side_frame.pack_start(&sidebar, true, true, 0);
+        let sidebar_handle = styled(gtk::EventBox::new(), "sidebar-handle");
+        sidebar_handle.set_size_request(5, -1);
+        sidebar_handle.set_visible_window(false);
+        name(&sidebar_handle, "Resize sidebar");
+        side_frame.add(&sidebar_handle);
+        let sidebar = transitions::slide(&side_frame);
         sidebar.set_hexpand(false);
         body.add(&sidebar);
 
@@ -300,6 +346,10 @@ impl View {
             theme_switch,
             sidebar,
             brand,
+            side,
+            side_frame,
+            brand_box,
+            sidebar_handle,
             toggle,
             folder_name,
             page_title,

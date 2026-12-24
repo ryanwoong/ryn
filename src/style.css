@@ -67,8 +67,11 @@ window.ryn decoration {
 }
 
 .ryn .brand,
-.ryn .sidebar {
+.ryn .sidebar-frame {
   border-right: 1px solid @ryn_separator;
+}
+.ryn .sidebar-frame {
+  background: @ryn_sidebar;
 }
 
 .ryn .brand {
@@ -115,8 +118,10 @@ window.ryn decoration {
 }
 
 .ryn .sidebar {
-  min-width: 196px;
+  min-width: 191px;
   padding: 10px;
+  /* Its frame draws the edge, beside the resize handle. */
+  border: none;
 }
 
 .ryn .sidebar .nav {
