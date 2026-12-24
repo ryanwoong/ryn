@@ -222,6 +222,7 @@ pub fn session_menu(
     can_archive: bool,
     rename: impl Fn(&str) -> Result<(), String> + 'static,
     finish: impl Fn() + 'static,
+    reorder: crate::landing::Reorder,
 ) {
     let rename = Rc::new(rename);
     let finish = Rc::new(finish);
@@ -236,6 +237,15 @@ pub fn session_menu(
                     Ok(())
                 }));
             }));
+        for (shape, text, delta) in [(Icon::Up, "Move up", -1), (Icon::Down, "Move down", 1)] {
+            let item = menu.add(shape, text);
+            item.describe(Some(&format!("{text} · Alt + {}", if delta < 0 { "↑" } else { "↓" })));
+            item.set_sensitive(reorder(delta, false));
+            item.connect_clicked(clone!(@strong reorder, @weak button => move |_| {
+                reorder(delta, true);
+                button.grab_focus();
+            }));
+        }
         let (icon, action) = if can_archive { (Icon::Archive, "Archive") } else { (Icon::Close, "End session") };
         menu.add(icon, action)
             .connect_clicked(clone!(@strong finish => move |_| finish()));

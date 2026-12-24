@@ -102,8 +102,11 @@ impl App {
                     Ok(())
                 }),
                 clone!(@weak app, @strong chat, @weak caption => move || app.archive_saved(&chat, &caption.text())),
+                self.ui.landing.reorder(&row),
             );
-            self.ui.landing.add_session(Path::new(&chat.folder), &row);
+            self.ui
+                .landing
+                .add_session(Path::new(&chat.folder), &row, Some(&chat.id), false);
             self.saved_rows.borrow_mut().insert(chat.id.clone(), row);
         }
     }

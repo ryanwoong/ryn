@@ -120,6 +120,7 @@ fn fill(widget: &gtk::Widget, placeholder: &str, value: &str) -> bool {
 fn four_interactive_terminals_keep_separate_working_directories() {
     gtk::init().unwrap();
     crate::chats::markdown::tests::renders_markdown_blocks_as_widgets();
+    crate::landing::tests::rows_keep_their_slots_until_moved();
     let project = tempfile::tempdir().unwrap();
     let config = project.path().join("config");
     let app = App::new(config.clone(), project.path().join("data"));

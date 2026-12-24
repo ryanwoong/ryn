@@ -117,6 +117,14 @@ impl History {
             ) WITHOUT ROWID",
             &[],
         )?;
+        // Where each chat sits in its project's sidebar list. It has no foreign
+        // key so a new chat keeps its place before its first message is saved.
+        db.query(
+            "CREATE TABLE IF NOT EXISTS chat_order (
+                chat TEXT PRIMARY KEY, project TEXT NOT NULL, position INTEGER NOT NULL
+            )",
+            &[],
+        )?;
         crate::memory::install(&db)?;
         Ok(Self(db))
     }
@@ -209,6 +217,43 @@ impl History {
             .map(|mut row| row.remove(0)))
     }
 
+    /// Each project's sidebar order, as chat IDs from top to bottom.
+    pub fn order(
+        &self,
+    ) -> Result<std::collections::HashMap<std::path::PathBuf, Vec<String>>, String> {
+        let mut order = std::collections::HashMap::<_, Vec<_>>::new();
+        for mut row in self.0.query(
+            "SELECT project, chat FROM chat_order ORDER BY project, position",
+            &[],
+        )? {
+            let chat = row.pop().unwrap_or_default();
+            order.entry(row.remove(0).into()).or_default().push(chat);
+        }
+        Ok(order)
+    }
+
+    /// Replaces a project's sidebar order with `chats`, top to bottom.
+    pub fn set_order(&self, project: &str, chats: &[String]) -> Result<(), String> {
+        let db = &self.0;
+        db.query("BEGIN IMMEDIATE", &[])?;
+        let result = (|| {
+            db.query("DELETE FROM chat_order WHERE project=?", &[project])?;
+            for (position, chat) in chats.iter().enumerate() {
+                db.query(
+                    "INSERT INTO chat_order(chat,project,position) VALUES(?,?,?)
+                     ON CONFLICT(chat) DO UPDATE SET project=excluded.project, position=excluded.position",
+                    &[chat, project, &position.to_string()],
+                )?;
+            }
+            db.query("COMMIT", &[])?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = db.query("ROLLBACK", &[]);
+        }
+        result
+    }
+
     pub fn rename(&self, id: &str, title: &str) -> Result<bool, String> {
         let rows = self.0.query(
             "INSERT INTO chat_titles(chat,title) SELECT id,?2 FROM chats WHERE id=?1
@@ -283,6 +328,7 @@ impl History {
 
     pub fn delete(&self, id: &str) -> Result<(), String> {
         self.0.query("DELETE FROM chats WHERE id=?", &[id])?;
+        self.0.query("DELETE FROM chat_order WHERE chat=?", &[id])?;
         Ok(())
     }
 }
@@ -359,6 +405,28 @@ mod tests {
         open().delete(&chat.id).unwrap();
         open().store(&chat, &messages).unwrap();
         assert!(!open().list().unwrap()[0].archived);
+    }
+
+    #[test]
+    fn sidebar_order_survives_restarts() {
+        let root = tempfile::tempdir().unwrap();
+        let open = || History::open(root.path()).unwrap();
+        let db = open();
+        assert!(db.order().unwrap().is_empty());
+        let ids = |list: &[&str]| list.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+        db.set_order("/one", &ids(&["new", "b", "a"])).unwrap();
+        db.set_order("/two", &ids(&["c"])).unwrap();
+        db.set_order("/one", &ids(&["a", "new"])).unwrap();
+        drop(db);
+        let order = open().order().unwrap();
+        assert_eq!(order[std::path::Path::new("/one")], ["a", "new"]);
+        assert_eq!(order[std::path::Path::new("/two")], ["c"]);
+
+        open().delete("a").unwrap();
+        assert_eq!(
+            open().order().unwrap()[std::path::Path::new("/one")],
+            ["new"]
+        );
     }
 
     #[test]

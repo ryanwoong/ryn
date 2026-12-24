@@ -9,6 +9,7 @@ pub enum Icon {
     Alert,
     File,
     Up,
+    Down,
     Moon,
     Settings,
     Chevron,
@@ -98,6 +99,11 @@ fn paint(shape: Icon, c: &Context, size: i32) {
             line(5., 11., 12., 4.);
             c.line_to(19., 11.);
             line(12., 4., 12., 20.);
+        }
+        Down => {
+            line(5., 13., 12., 20.);
+            c.line_to(19., 13.);
+            line(12., 20., 12., 4.);
         }
         Settings => {
             c.translate(12., 12.);

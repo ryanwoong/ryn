@@ -702,6 +702,7 @@ impl App {
             true,
             clone!(@weak app, @weak c => @default-return Err("Session closed.".into()), move |name| app.rename_chat(&c, name)),
             clone!(@weak app, @weak c => move || app.end_chat(&c)),
+            self.ui.landing.reorder(&c.row),
         );
         c.selector.connect(app, &c);
         Picker::connect(app, &c);
@@ -730,7 +731,7 @@ impl App {
             .connect_clicked(clone!(@weak c=>move |_|c.cancel_turn()));
         if let Some(path) = &c.folder {
             self.remove_saved_row(id, path);
-            self.ui.landing.add_session(path, &c.row);
+            self.ui.landing.add_session(path, &c.row, Some(id), true);
         }
         self.ui.pages.add(&c.page);
         c.page.show_all();

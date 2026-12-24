@@ -1359,3 +1359,13 @@ menu separator {
   background: @ryn_divider;
   margin: 4px;
 }
+
+.ryn .session.dragging {
+  opacity: 0.4;
+}
+.ryn .session.drop-above {
+  box-shadow: inset 0 2px @ryn_primary;
+}
+.ryn .session.drop-below {
+  box-shadow: inset 0 -2px @ryn_primary;
+}

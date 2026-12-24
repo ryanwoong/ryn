@@ -124,6 +124,7 @@ impl App {
         app.ui.window.show_all();
         app.ui.landing.reset(true);
         app.refresh_projects();
+        app.load_order();
         app.load_saved_chats();
         app.go_home();
         app
@@ -348,6 +349,25 @@ impl App {
             links.push((path, link));
         }
         landing.arrange(&links);
+    }
+
+    /// Loads the saved sidebar order and keeps it saved as rows move.
+    fn load_order(&self) {
+        let lists = match history::History::open(&self.data).and_then(|db| db.order()) {
+            Ok(lists) => lists,
+            Err(error) => {
+                self.error(&format!("Could not read the sidebar order ({error})"));
+                Default::default()
+            }
+        };
+        let data = self.data.clone();
+        self.ui.landing.load_order(lists, move |project, chats| {
+            if let Err(error) = history::History::open(&data)
+                .and_then(|db| db.set_order(&project.to_string_lossy(), chats))
+            {
+                eprintln!("Could not save the sidebar order ({error})");
+            }
+        });
     }
 
     fn registered(&self, folder: &Path) -> bool {
@@ -712,7 +732,6 @@ impl App {
         state.add(&pending);
         state.add(&dot);
         let (row, open, caption) = view::session_row(profile.kind, &title, &state);
-        self.ui.landing.add_session(&folder, &row);
         let app = self;
         open.connect_clicked(clone!(@weak app => move |_|app.show_session(id)));
         let recorded = capture.is_some();
@@ -728,6 +747,7 @@ impl App {
                     app.close(id);
                 }
             }),
+            self.ui.landing.reorder(&row),
         );
         let page = styled(gtk::Box::new(Vertical, 8), "page");
         let terminal = Terminal::new(self.theme.get());
@@ -760,6 +780,10 @@ impl App {
             title = name;
             caption.set_text(&title);
         }
+        let key = recorder.as_ref().map(|r| r.id.clone());
+        self.ui
+            .landing
+            .add_session(&folder, &row, key.as_deref(), true);
         let status = clipped("", "ended");
         status.set_no_show_all(true);
         page.add(&status);
