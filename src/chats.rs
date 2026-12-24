@@ -369,6 +369,19 @@ pub fn message(
         }
     }
     row.add(&body);
+    // Saved replies and your own messages can be copied whole, as written.
+    if matches!(kind, "assistant" | "user") && !text.trim().is_empty() {
+        let actions = styled(gtk::Box::new(Horizontal, 0), "message-actions");
+        actions.set_halign(if kind == "user" {
+            gtk::Align::End
+        } else {
+            gtk::Align::Start
+        });
+        let copy = markdown::copy_button(&text);
+        copy.set_tooltip_text(Some("Copy message"));
+        actions.add(&copy);
+        row.add(&actions);
+    }
     (row, body)
 }
 /// The dot beside a sidebar chat whose reply you haven't opened.

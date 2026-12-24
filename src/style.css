@@ -884,6 +884,9 @@ window.ryn decoration {
 .ryn .chain-steps textview.md-text {
   font-size: 14px;
 }
+.ryn .message-actions {
+  margin-top: -2px;
+}
 
 /* No fade at the ends of the transcript or other scrolled areas. */
 .ryn scrolledwindow overshoot,
