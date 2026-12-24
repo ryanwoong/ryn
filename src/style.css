@@ -491,13 +491,11 @@ window.ryn decoration {
 .ryn .add .glyph {
   color: @ryn_primary_text;
 }
-.ryn .nav.selected,
-.ryn .project-link.selected {
+.ryn .nav.selected {
   background: @ryn_session;
   color: @ryn_link;
 }
-.ryn .nav.selected .glyph,
-.ryn .project-link.selected .glyph {
+.ryn .nav.selected .glyph {
   color: @ryn_link;
 }
 .ryn .nav.selected .shortcut {
@@ -527,9 +525,6 @@ window.ryn decoration {
 .ryn .project-folder {
   padding-left: 9px;
   border-radius: 6px;
-}
-.ryn .project-link.selected .project-folder {
-  color: @ryn_link;
 }
 .ryn .project-link .project-new {
   min-width: 34px;

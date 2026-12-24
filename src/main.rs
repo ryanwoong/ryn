@@ -313,7 +313,6 @@ impl App {
         let app = self;
         for path in paths {
             let link = landing.append(&path);
-            highlight(&link.row, self.folder.borrow().as_ref() == Some(&path));
             for button in [&link.new_chat, &link.home_new_chat] {
                 button.connect_clicked(
                     clone!(@weak app, @strong path => move |button| app.project_menu(button, &path)),
@@ -435,9 +434,6 @@ impl App {
         ui.shell.set_visible(project);
         ui.project_crumb.set_visible(active.is_some());
         highlight(&ui.archive_button, false);
-        for (path, link) in self.project_links.borrow().iter() {
-            highlight(&link.row, active.as_ref() == Some(path));
-        }
         let Some(folder) = active.as_ref() else {
             ui.folder_name.set_text("");
             return;
