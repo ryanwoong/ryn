@@ -42,6 +42,12 @@ pub enum Icon {
     Welcome,
     Claude,
     Codex,
+    Shield,
+    Plan,
+    Sparkle,
+    Lock,
+    Bolt,
+    Eye,
 }
 use Icon::*;
 
@@ -324,6 +330,58 @@ fn paint(shape: Icon, c: &Context, size: i32) {
             c.line_to(9., 20.);
             c.line_to(3., 20.);
             c.close_path();
+        }
+        Shield => {
+            c.move_to(12., 3.);
+            c.line_to(19., 6.);
+            c.line_to(19., 11.);
+            c.curve_to(19., 16., 16., 19.5, 12., 21.);
+            c.curve_to(8., 19.5, 5., 16., 5., 11.);
+            c.line_to(5., 6.);
+            c.close_path();
+        }
+        Plan => {
+            c.rectangle(5., 5., 14., 16.);
+            c.rectangle(9., 3., 6., 4.);
+            line(8.5, 11.5, 15.5, 11.5);
+            line(8.5, 15.5, 13., 15.5);
+        }
+        Sparkle => {
+            c.move_to(11., 3.);
+            c.curve_to(11.8, 8.2, 13.8, 10.2, 19., 11.);
+            c.curve_to(13.8, 11.8, 11.8, 13.8, 11., 19.);
+            c.curve_to(10.2, 13.8, 8.2, 11.8, 3., 11.);
+            c.curve_to(8.2, 10.2, 10.2, 8.2, 11., 3.);
+            c.close_path();
+            line(19., 16., 19., 21.);
+            line(16.5, 18.5, 21.5, 18.5);
+        }
+        Lock => {
+            c.rectangle(5., 11., 14., 10.);
+            c.move_to(8., 11.);
+            c.line_to(8., 7.);
+            c.arc(12., 7., 4., PI, 2. * PI);
+            c.line_to(16., 11.);
+            line(12., 15., 12., 17.);
+        }
+        Bolt => {
+            c.move_to(13., 2.);
+            c.line_to(5., 13.5);
+            c.line_to(11.5, 13.5);
+            c.line_to(10.5, 22.);
+            c.line_to(19., 10.5);
+            c.line_to(12.5, 10.5);
+            c.close_path();
+        }
+        Eye => {
+            c.move_to(2.5, 12.);
+            c.curve_to(5., 7., 8.5, 5., 12., 5.);
+            c.curve_to(15.5, 5., 19., 7., 21.5, 12.);
+            c.curve_to(19., 17., 15.5, 19., 12., 19.);
+            c.curve_to(8.5, 19., 5., 17., 2.5, 12.);
+            c.close_path();
+            c.new_sub_path();
+            c.arc(12., 12., 3., 0., 2. * PI);
         }
         Welcome => welcome(c),
         Claude => {

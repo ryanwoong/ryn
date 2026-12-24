@@ -444,7 +444,7 @@ mod tests {
 
         // A session saved under another model isn't continued.
         db.show_version("c", 1, 3).unwrap();
-        db.select_model("c", "claude", "sonnet", "").unwrap();
+        db.select_model("c", "claude", "sonnet", "", "").unwrap();
         db.show_version("c", 1, 1).unwrap();
         assert_eq!(remote(&db), "");
 

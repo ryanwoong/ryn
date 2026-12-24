@@ -43,6 +43,8 @@ pub enum Event {
     Progress(String),
     Call(String, Value, oneshot::Sender<Result<Value>>),
     Approval(String, oneshot::Sender<bool>),
+    /// You approved Claude's plan, so the chat leaves plan mode.
+    PlanApproved,
     Done(Result<Output>),
 }
 #[derive(Clone)]

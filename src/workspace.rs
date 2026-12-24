@@ -25,6 +25,8 @@ pub struct Options {
     pub temperature: String,
     pub output: u32,
     pub reasoning: String,
+    /// The approval mode for Claude Code and Codex; empty uses the CLI's own.
+    pub mode: String,
     pub stream: bool,
     pub no_memory: bool,
     pub permissions: BTreeMap<String, Policy>,
@@ -43,6 +45,7 @@ impl Options {
         if self.instructions.contains('\0')
             || self.model.contains('\0')
             || self.reasoning.contains('\0')
+            || self.mode.contains(char::is_control)
         {
             return Err("Invalid profile text.".into());
         }

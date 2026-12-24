@@ -1,5 +1,6 @@
 use super::{Event, Output, Process, Turn, mcp::Bridge, models::Catalog, rpc};
 use crate::{
+    modes,
     profile::{Agent, Launch, Profile},
     skills::{self, Skill},
     workspace::Result,
@@ -25,6 +26,18 @@ pub fn terminal(launch: &mut Launch, agent: &Agent, instructions: &str) {
                 "-c".into(),
                 format!("model_reasoning_effort={}", json!(effort)).into(),
             ]);
+        }
+    }
+    let mode = &agent.options.mode;
+    if modes::find(kind, mode).is_some() {
+        if kind == Profile::Claude {
+            launch
+                .argv
+                .extend(["--permission-mode".into(), mode.into()]);
+        } else if let (policy, Some(sandbox)) = modes::codex(mode) {
+            launch
+                .argv
+                .extend(["-a".into(), policy.into(), "-s".into(), sandbox.into()]);
         }
     }
     if !instructions.is_empty() {
@@ -163,7 +176,11 @@ pub async fn models(agent: &Agent, folder: &std::path::Path, main: bool) -> Resu
     let cmd = command(agent, folder)?;
     if agent.kind == Profile::Claude {
         let info = claude_info(cmd, agent, main).await?;
-        return Catalog::parse(agent.kind, &info["models"]);
+        let mut catalog = Catalog::parse(agent.kind, &info["models"])?;
+        if let Some(mode) = info["current_permission_mode"].as_str() {
+            catalog.default_mode = mode.into();
+        }
+        return Ok(catalog);
     }
     let mut server = codex_server(cmd).await?;
     let data = server.request(2, "model/list", json!({})).await?;
@@ -252,6 +269,10 @@ async fn claude(turn: &Turn, mut cmd: Command, server: Value, input: Value) -> R
     if !turn.agent.options.reasoning.is_empty() {
         cmd.args(["--effort", &turn.agent.options.reasoning]);
     }
+    let mode = &turn.agent.options.mode;
+    if !turn.main && modes::find(Profile::Claude, mode).is_some() {
+        cmd.args(["--permission-mode", mode]);
+    }
     if !turn.remote.is_empty() {
         cmd.args(["--resume", &turn.remote]);
     }
@@ -308,14 +329,21 @@ async fn claude(turn: &Turn, mut cmd: Command, server: Value, input: Value) -> R
             }
             "control_request" => {
                 let req = &v["request"];
-                let allow = req["subtype"] == "can_use_tool"
-                    && turn
-                        .events
-                        .approve(format!(
-                            "Allow Claude Code tool {}?\n{}",
-                            req["tool_name"], req["input"]
-                        ))
-                        .await?;
+                let plan = req["tool_name"] == "ExitPlanMode";
+                let question = match req["input"]["plan"].as_str() {
+                    Some(text) if plan => {
+                        format!("Claude finished planning. Start on this plan?\n\n{text}")
+                    }
+                    _ => format!(
+                        "Allow Claude Code tool {}?\n{}",
+                        req["tool_name"], req["input"]
+                    ),
+                };
+                let allow =
+                    req["subtype"] == "can_use_tool" && turn.events.approve(question).await?;
+                if allow && plan {
+                    turn.events.send(Event::PlanApproved).await?;
+                }
                 let response = if allow {
                     json!({"behavior":"allow","updatedInput":req["input"]})
                 } else {
@@ -330,9 +358,14 @@ async fn claude(turn: &Turn, mut cmd: Command, server: Value, input: Value) -> R
 
 async fn codex(turn: &Turn, cmd: Command, server: Value, input: Vec<Value>) -> Result<Output> {
     let mut process = codex_server(cmd).await?;
-    let mut params = json!({"cwd":turn.folder,"config":{"mcp_servers":{"ryn":server}},"approvalsReviewer":"user","approvalPolicy":"on-request"});
-    if turn.main {
-        params["sandbox"] = "read-only".into()
+    let (policy, sandbox) = if turn.main {
+        ("on-request", Some("read-only"))
+    } else {
+        modes::codex(&turn.agent.options.mode)
+    };
+    let mut params = json!({"cwd":turn.folder,"config":{"mcp_servers":{"ryn":server}},"approvalsReviewer":"user","approvalPolicy":policy});
+    if let Some(sandbox) = sandbox {
+        params["sandbox"] = sandbox.into()
     }
     if !turn.instructions.is_empty() {
         params["developerInstructions"] = turn.instructions.clone().into()
@@ -463,6 +496,18 @@ mod tests {
     }
 
     fn fixture(kind: Profile, script: &str, message: &str) -> Output {
+        session(kind, script, message, |_| {}, false).0
+    }
+
+    /// Runs a turn against a fake CLI, answering every approval with
+    /// `allow`. Returns the output and the approvals and plan events seen.
+    fn session(
+        kind: Profile,
+        script: &str,
+        message: &str,
+        setup: impl FnOnce(&mut Turn),
+        allow: bool,
+    ) -> (Output, Vec<String>) {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("agent");
         std::fs::write(&path, script).unwrap();
@@ -475,7 +520,7 @@ mod tests {
             ..Default::default()
         });
         let (tx, rx) = async_channel::bounded(4);
-        let turn = Turn {
+        let mut turn = Turn {
             agent,
             main: true,
             events: Events(tx),
@@ -491,17 +536,25 @@ mod tests {
             limits: Default::default(),
             remote: "prior".into(),
         };
+        setup(&mut turn);
         run(async {
             let listener = tokio::spawn(async move {
+                let mut seen = vec![];
                 while let Ok(event) = rx.recv().await {
-                    if let Event::Approval(_, reply) = event {
-                        reply.send(false).unwrap();
+                    match event {
+                        Event::Approval(text, reply) => {
+                            seen.push(text);
+                            reply.send(allow).unwrap();
+                        }
+                        Event::PlanApproved => seen.push("plan approved".into()),
+                        _ => (),
                     }
                 }
+                seen
             });
             let result = complete(turn).await;
-            listener.await.unwrap();
-            result
+            let seen = listener.await.unwrap();
+            result.map(|out| (out, seen))
         })
         .unwrap()
     }
@@ -531,6 +584,120 @@ mod tests {
             };
             assert_eq!(launch.argv, expected);
         }
+    }
+
+    #[test]
+    fn terminals_start_in_the_profile_mode() {
+        let argv = |kind, mode: &str| {
+            let mut launch = Launch {
+                argv: vec![],
+                environment: Default::default(),
+            };
+            let mut agent = Agent::from(kind);
+            agent.options.mode = mode.into();
+            terminal(&mut launch, &agent, "");
+            launch.argv
+        };
+        assert_eq!(argv(Profile::Claude, "plan"), ["--permission-mode", "plan"]);
+        assert_eq!(
+            argv(Profile::Codex, "full-access"),
+            ["-a", "never", "-s", "danger-full-access"]
+        );
+        assert!(argv(Profile::Claude, "").is_empty());
+        assert!(argv(Profile::Claude, "full-access").is_empty());
+        assert!(argv(Profile::Codex, "unknown").is_empty());
+    }
+
+    #[test]
+    fn codex_threads_use_the_chat_mode_and_the_orchestrator_stays_read_only() {
+        let script = |expected: &str| {
+            format!(
+                r#"
+            set -eu
+            read -r init
+            echo '{{"id":1,"result":{{}}}}'
+            read -r initialized
+            read -r start
+            case "$start" in *{expected}*) ;; *) exit 2;; esac
+            echo '{{"id":2,"result":{{"thread":{{"id":"prior"}}}}}}'
+            read -r input
+            echo '{{"method":"item/completed","params":{{"item":{{"type":"agentMessage","text":"finished"}}}}}}'
+            echo '{{"method":"turn/completed","params":{{"turn":{{"status":"completed"}}}}}}'
+        "#
+            )
+        };
+        let full = r#"'"approvalPolicy":"never"'*'"sandbox":"danger-full-access"'"#;
+        let (out, _) = session(
+            Profile::Codex,
+            &script(full),
+            "hello",
+            |turn| {
+                turn.main = false;
+                turn.agent.options.mode = "full-access".into();
+            },
+            false,
+        );
+        assert_eq!(out.text, "finished");
+        let read_only = r#"'"approvalPolicy":"on-request"'*'"sandbox":"read-only"'"#;
+        session(
+            Profile::Codex,
+            &script(read_only),
+            "hello",
+            |turn| turn.agent.options.mode = "full-access".into(),
+            false,
+        );
+    }
+
+    #[test]
+    fn approving_claudes_plan_leaves_plan_mode() {
+        let (out, seen) = session(
+            Profile::Claude,
+            r#"
+            set -eu
+            case "$*" in *'--permission-mode plan'*) ;; *) exit 2;; esac
+            read -r input
+            echo '{"type":"control_request","request_id":"r","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","input":{"plan":"1. Add the picker"}}}'
+            read -r reply
+            case "$reply" in *allow*) ;; *) exit 3;; esac
+            echo '{"type":"result","result":"done","is_error":false,"session_id":"prior"}'
+        "#,
+            "hello",
+            |turn| {
+                turn.main = false;
+                turn.agent.options.mode = "plan".into();
+            },
+            true,
+        );
+        assert_eq!(out.text, "done");
+        assert_eq!(
+            seen,
+            [
+                "Claude finished planning. Start on this plan?\n\n1. Add the picker",
+                "plan approved"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_orchestrator_ignores_claude_modes() {
+        fixture_with_mode(
+            r#"
+            set -eu
+            case "$*" in *--permission-mode*) exit 2;; esac
+            read -r input
+            echo '{"type":"result","result":"done","is_error":false,"session_id":"prior"}'
+        "#,
+        );
+    }
+
+    fn fixture_with_mode(script: &str) {
+        session(
+            Profile::Claude,
+            script,
+            "hello",
+            |turn| turn.agent.options.mode = "bypassPermissions".into(),
+            false,
+        );
     }
 
     #[test]

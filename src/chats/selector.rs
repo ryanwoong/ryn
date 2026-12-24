@@ -2,6 +2,7 @@ use super::*;
 use crate::view::Describe;
 use crate::{
     dialogs::Choices,
+    modes,
     runtime::models::{self, Catalog},
 };
 use std::cell::Cell;
@@ -10,6 +11,7 @@ use std::cell::Cell;
 struct Selection {
     model: String,
     effort: String,
+    mode: String,
 }
 
 impl Selection {
@@ -17,6 +19,7 @@ impl Selection {
         Self {
             model: agent.options.model.clone(),
             effort: agent.options.reasoning.clone(),
+            mode: agent.options.mode.clone(),
         }
     }
 }
@@ -25,6 +28,10 @@ pub struct Selector {
     pub row: gtk::Box,
     model: gtk::Button,
     effort: gtk::Button,
+    /// The approval mode, for Claude Code and Codex project chats.
+    mode: gtk::Button,
+    kind: Profile,
+    delegated: bool,
     selected: RefCell<Selection>,
     catalog: RefCell<Option<Catalog>>,
     loading: Cell<bool>,
@@ -67,18 +74,25 @@ fn effort_label(level: &str) -> String {
 }
 
 impl Selector {
-    pub fn new(agent: &Agent) -> Rc<Self> {
+    pub fn new(agent: &Agent, main: bool, delegated: bool) -> Rc<Self> {
         let row = gtk::Box::new(Horizontal, 2);
         let model = styled(gtk::Button::new(), "chat-choice");
         let effort = styled(gtk::Button::new(), "chat-choice");
+        let mode = styled(gtk::Button::new(), "chat-choice");
         row.add(&model);
         row.add(&effort);
+        row.add(&mode);
         row.show_all();
         row.set_no_show_all(true);
+        // The orchestrator stays read-only.
+        mode.set_visible(!main && !modes::list(agent.kind).is_empty());
         let selector = Rc::new(Self {
             row,
             model,
             effort,
+            mode,
+            kind: agent.kind,
+            delegated,
             selected: RefCell::new(Selection::from_agent(agent)),
             catalog: Default::default(),
             loading: Default::default(),
@@ -93,6 +107,7 @@ impl Selector {
             let selection = self.selected.borrow();
             agent.options.model.clone_from(&selection.model);
             agent.options.reasoning.clone_from(&selection.effort);
+            agent.options.mode.clone_from(&selection.mode);
         }
         agent
     }
@@ -157,6 +172,63 @@ impl Selector {
         );
         self.effort
             .set_sensitive(!unsupported || !selected.effort.is_empty());
+        if self.mode.is_visible() {
+            // With no mode of its own, the chat uses the one the CLI reports.
+            let resolved = if selected.mode.is_empty() {
+                catalog
+                    .as_ref()
+                    .map_or("", |list| list.default_mode.as_str())
+            } else {
+                &selected.mode
+            };
+            let current = modes::find(self.kind, resolved);
+            let (title, detail, glyph) = match current {
+                Some(m) => (
+                    m.short,
+                    format!("Approval mode · {}\n{}", m.title, m.detail),
+                    m.icon,
+                ),
+                None => (
+                    "Default mode",
+                    format!("Approval mode · Default\n{}", self.default_detail()),
+                    Icon::Shield,
+                ),
+            };
+            caption(&self.mode, title, &detail, Some(glyph));
+            let style = self.mode.style_context();
+            if current.is_some_and(|m| m.danger) {
+                style.add_class("danger-mode");
+            } else {
+                style.remove_class("danger-mode");
+            }
+        }
+    }
+
+    fn default_detail(&self) -> &'static str {
+        if self.kind == Profile::Codex {
+            "Asks when needed and uses the sandbox from your Codex config."
+        } else {
+            "Uses the mode from your Claude Code settings."
+        }
+    }
+
+    /// Saves and shows a new selection for `chat`.
+    fn changer(
+        self: &Rc<Self>,
+        app: &Rc<App>,
+        chat: &Rc<Chat>,
+    ) -> impl Fn(Selection) + Clone + 'static {
+        let target = Rc::downgrade(chat);
+        let selector = self;
+        clone!(@weak app, @weak selector => move |selection: Selection| {
+            let Some(c) = target.upgrade() else { return };
+            if let Err(e) = c.save_selection(&app, &selection) {
+                return app.error(&e);
+            }
+            c.entry.grab_focus();
+            selector.selected.replace(selection);
+            selector.update();
+        })
     }
 
     pub fn connect(self: &Rc<Self>, app: &Rc<App>, chat: &Rc<Chat>) {
@@ -175,6 +247,15 @@ impl Selector {
                 }),
             );
         }
+        self.mode.connect_clicked(
+            clone!(@weak app, @weak selector, @weak chat => move |button| {
+                let menu = Choices::new(button);
+                menu.popup.set_position(gtk::PositionType::Top);
+                menu.popup.style_context().add_class("chat-menu");
+                selector.populate_modes(&app, &chat, &menu);
+                menu.open();
+            }),
+        );
         let agent = chat.agent.borrow();
         if agent.kind == Profile::Native
             || (agent.custom.is_none() && matches!(agent.kind, Profile::Codex | Profile::Claude))
@@ -218,21 +299,12 @@ impl Selector {
             .find(|a| a.id == agent.id)
             .map(Selection::from_agent)
             .ok_or("Profile not found.")?;
-        let target = Rc::downgrade(chat);
+        let changed = self.changer(app, chat);
         let selector = self;
         self.pending.replace(popup);
-        let render = clone!(@weak app, @weak selector => move |error: Option<String>| {
+        let render = clone!(@weak selector => move |error: Option<String>| {
             if let Some((menu,effort)) = selector.pending.take() {
-                let changed = clone!(@weak app, @weak selector, @strong target => move |selection: Selection| {
-                    let Some(c) = target.upgrade() else { return };
-                    if let Err(e) = c.save_selection(&app, &selection) {
-                        return app.error(&e);
-                    }
-                    c.entry.grab_focus();
-                    selector.selected.replace(selection);
-                    selector.update();
-                });
-                selector.populate(&menu, effort, &name, &profile, error, changed);
+                selector.populate(&menu, effort, &name, &profile, error, changed.clone());
             }
         });
         if self.catalog.borrow().is_some() {
@@ -377,7 +449,10 @@ impl Selector {
             };
             option(
                 &default,
-                profile.clone(),
+                Selection {
+                    mode: current.mode.clone(),
+                    ..profile.clone()
+                },
                 catalog
                     .as_ref()
                     .and_then(|list| list.lookup(&profile.model)),
@@ -407,6 +482,7 @@ impl Selector {
                         Selection {
                             model: model.id.clone(),
                             effort: String::new(),
+                            mode: current.mode.clone(),
                         },
                         Some(model),
                     );
@@ -435,7 +511,7 @@ impl Selector {
                 let choice = if effort {
                     Selection { effort: value.into(), ..current.clone() }
                 } else {
-                    Selection { model: value.into(), effort: String::new() }
+                    Selection { model: value.into(), effort: String::new(), ..current.clone() }
                 };
                 change(choice);
             }));
@@ -443,9 +519,123 @@ impl Selector {
         }
         menu.items.show_all();
     }
+
+    fn populate_modes(self: &Rc<Self>, app: &Rc<App>, chat: &Rc<Chat>, menu: &Choices) {
+        let kind = self.kind;
+        let current = self.selected.borrow().clone();
+        let catalog = self.catalog.borrow();
+        let profile = chat.profile_mode(app);
+        menu.items.add(&label(
+            &format!("{} · Approval mode", kind.name()),
+            "choice-heading",
+        ));
+        let change = self.changer(app, chat);
+        let reported = catalog
+            .as_ref()
+            .and_then(|list| modes::find(kind, &list.default_mode));
+        let title = match reported {
+            Some(m) => format!("CLI default · {}", m.title),
+            None => "CLI default".into(),
+        };
+        let item = menu.detailed_option(
+            icon(Icon::Settings, 14),
+            &title,
+            self.default_detail(),
+            current.mode.is_empty(),
+        );
+        if !current.mode.is_empty() {
+            let change = change.clone();
+            let choice = Selection {
+                mode: String::new(),
+                ..current.clone()
+            };
+            item.connect_clicked(move |_| change(choice.clone()));
+        }
+        let model = catalog
+            .as_ref()
+            .and_then(|list| list.lookup(&current.model));
+        for mode in modes::list(kind) {
+            let selected = current.mode == mode.id;
+            let blocked = mode.danger && self.delegated;
+            let unsupported = mode.id == "auto" && model.is_some_and(|m| !m.auto_mode);
+            let detail = if blocked {
+                "Not available in delegated chats."
+            } else if unsupported {
+                "Not available for this model."
+            } else {
+                mode.detail
+            };
+            let title = if mode.id == profile {
+                format!("{} · Profile default", mode.title)
+            } else {
+                mode.title.into()
+            };
+            let item = menu.detailed_option(icon(mode.icon, 14), &title, detail, selected);
+            if mode.danger {
+                item.style_context().add_class("danger-option");
+            }
+            if selected {
+                continue;
+            }
+            item.set_sensitive(!blocked && !unsupported);
+            let change = change.clone();
+            let choice = Selection {
+                mode: mode.id.into(),
+                ..current.clone()
+            };
+            item.connect_clicked(clone!(@weak app => move |_| {
+                if mode.danger && !confirm_danger(&app, kind, mode) {
+                    return;
+                }
+                change(choice.clone());
+            }));
+        }
+        menu.items.show_all();
+    }
+}
+
+/// Asks before a chat starts running tools without approval.
+fn confirm_danger(app: &App, kind: Profile, mode: &modes::Mode) -> bool {
+    let message = if kind == Profile::Codex {
+        "Codex will edit files, run commands and use the network anywhere on this computer without asking, until you change the mode."
+    } else {
+        "Claude Code will run every tool, edit and command without asking, until you change the mode."
+    };
+    crate::dialogs::confirm(
+        &app.ui.window,
+        &format!(
+            "{message} Ryn’s own tool permissions still apply. Use it only in a project you trust."
+        ),
+        mode.title,
+    )
 }
 
 impl Chat {
+    /// The approval mode this chat's profile starts with.
+    fn profile_mode(&self, app: &App) -> String {
+        let id = self.agent.borrow().id.clone();
+        app.agents
+            .borrow()
+            .iter()
+            .find(|a| a.id == id)
+            .map(|a| a.options.mode.clone())
+            .unwrap_or_default()
+    }
+
+    /// Leaves plan mode once you approve Claude's plan, as Claude Code does.
+    pub fn leave_plan(&self, app: &App) {
+        if self.selector.selected.borrow().mode != "plan" {
+            return;
+        }
+        let profile = self.profile_mode(app);
+        let mode = modes::after_plan(&profile).to_owned();
+        if let Err(e) = History::open(&app.data).and_then(|db| db.select_mode(&self.id, &mode)) {
+            return app.error(&e);
+        }
+        self.selector.selected.borrow_mut().mode = mode;
+        self.selector.update();
+    }
+
     fn save_selection(&self, app: &App, selection: &Selection) -> Result<()> {
         if self.busy() {
             return Err("Stop the current turn first.".into());
@@ -472,6 +662,7 @@ impl Chat {
                 &agent.id,
                 &selection.model,
                 &selection.effort,
+                &selection.mode,
             )?;
         }
         Ok(())

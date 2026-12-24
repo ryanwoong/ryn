@@ -312,7 +312,9 @@ impl App {
         agent_row.add(&types);
         setup.add(&agent_row);
 
-        let fields = crate::preferences::ProfileFields::new(self, &dialog, &agent);
+        let fields = Rc::new(crate::preferences::ProfileFields::new(
+            self, &dialog, &agent,
+        ));
         let connection = field("Provider", &fields.connection);
         optional(&connection);
         setup.add(&connection);
@@ -338,6 +340,9 @@ impl App {
         let chat_mode = field("Chat mode", &columns(&[&terminal, &managed]));
         optional(&chat_mode);
         setup.add(&chat_mode);
+        let approval = field("Approval mode", &fields.approval);
+        optional(&approval);
+        setup.add(&approval);
 
         let cli = Box::new(Vertical, 18);
         let default = choice("Default", None, None);
@@ -479,7 +484,8 @@ impl App {
             @weak name, @weak help, @weak cli_model, @weak native_model, @weak chat_mode,
             @weak connection, @weak discovery, @weak cli_link, @weak generation_link,
             @weak instructions_link, @weak directory, @weak configuration, @weak cli_hint,
-            @weak custom_command, @weak cli_command, @weak command, @weak executable, @weak advanced
+            @weak custom_command, @weak cli_command, @weak command, @weak executable, @weak advanced,
+            @weak approval, @strong fields
             => move || {
             let kind = kind(&claude, &other, &native);
             let local = kind == Profile::Native;
@@ -506,6 +512,8 @@ impl App {
             cli_model.set_visible(cli);
             native_model.set_visible(local);
             chat_mode.set_visible(cli);
+            approval.set_visible(cli);
+            fields.show_modes(kind);
             connection.set_visible(local);
             discovery.set_visible(local);
             cli_link.set_visible(!local);

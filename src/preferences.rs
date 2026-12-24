@@ -130,6 +130,39 @@ fn dropdown(items: impl IntoIterator<Item = (String, String)>, value: &str) -> C
     c.describe(c.active_text().as_deref());
     c
 }
+fn fill_modes(combo: &ComboBoxText, kind: Profile, value: &str) {
+    combo.remove_all();
+    combo.append(Some(""), "CLI default");
+    for mode in crate::modes::list(kind) {
+        combo.append(Some(mode.id), mode.title);
+    }
+    if !combo.set_active_id(Some(value)) {
+        combo.set_active_id(Some(""));
+    }
+}
+/// The approval mode dropdown, with a warning under the modes that skip approvals.
+fn approval_field(kind: Profile, value: &str) -> (Box, ComboBoxText) {
+    let field = Box::new(Vertical, 6);
+    let combo = dropdown(std::iter::empty(), "");
+    fill_modes(&combo, kind, value);
+    let warning = label(
+        "Chats with this profile start without asking before tools run. Delegated chats use the CLI default instead.",
+        "approval-warning",
+    );
+    warning.set_line_wrap(true);
+    warning.set_max_width_chars(62);
+    warning.set_xalign(0.);
+    warning.set_no_show_all(true);
+    let update = clone!(@weak warning => move |combo: &ComboBoxText| {
+        let id = pick(combo);
+        warning.set_visible(crate::modes::list(Profile::Claude).iter().chain(crate::modes::list(Profile::Codex)).any(|m| m.danger && m.id == id));
+    });
+    update(&combo);
+    combo.connect_changed(update);
+    field.add(&combo);
+    field.add(&warning);
+    (field, combo)
+}
 fn pick(c: &ComboBoxText) -> String {
     c.active_id().unwrap_or_default().into()
 }
@@ -353,6 +386,9 @@ pub struct ProfileFields {
     pub instructions: Box,
     provider: ComboBoxText,
     pub cli_model: Entry,
+    /// The approval mode new chats start with, for Claude Code and Codex.
+    pub approval: Box,
+    mode: ComboBoxText,
     pub native_model: Rc<ProviderModels>,
     prompt: TextView,
     temperature: Entry,
@@ -369,6 +405,7 @@ impl ProfileFields {
         let w = Workspace::load(&app.config).unwrap_or_default();
         let native = a.kind == Profile::Native;
         let cli_model = input(if native { "" } else { &o.model }, "CLI default");
+        let (approval, mode) = approval_field(a.kind, &o.mode);
         let provider = dropdown(
             std::iter::once((String::new(), "Choose a provider".into())).chain(
                 w.providers
@@ -483,6 +520,8 @@ impl ProfileFields {
             instructions,
             provider,
             cli_model,
+            approval,
+            mode,
             native_model,
             prompt,
             temperature,
@@ -493,6 +532,10 @@ impl ProfileFields {
             permissions,
             servers,
         }
+    }
+    /// Offers the modes of `kind`, keeping the choice when it still applies.
+    pub fn show_modes(&self, kind: Profile) {
+        fill_modes(&self.mode, kind, &pick(&self.mode));
     }
     pub fn read(&self, kind: Profile, managed: bool) -> Result<Options> {
         if kind == Profile::Custom {
@@ -516,6 +559,11 @@ impl ProfileFields {
                 .parse()
                 .map_err(|_| "Use a number for output tokens.")?,
             reasoning: self.reasoning.text().trim().into(),
+            mode: if crate::modes::list(kind).is_empty() {
+                String::new()
+            } else {
+                pick(&self.mode)
+            },
             stream: self.stream.is_active(),
             no_memory: !self.memory.is_active(),
             permissions: self.permissions.read(),

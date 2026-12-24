@@ -11,6 +11,8 @@ pub struct Catalog {
     pub models: Vec<Model>,
     pub default_model: String,
     pub default_effort: String,
+    /// The approval mode the CLI uses when Ryn sets none, if it says.
+    pub default_mode: String,
 }
 
 pub struct Model {
@@ -19,6 +21,8 @@ pub struct Model {
     pub efforts: Option<Vec<String>>,
     pub default_effort: String,
     pub limits: Limits,
+    /// Whether Claude's auto approval mode works with this model.
+    pub auto_mode: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -182,6 +186,7 @@ impl Catalog {
                 } else {
                     Limits::default()
                 },
+                auto_mode: kind != Profile::Claude || item["supportsAutoMode"] == true,
             });
         }
         Ok(catalog)

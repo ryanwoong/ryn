@@ -871,6 +871,7 @@ impl App {
                 id,
                 &agent.options.model,
                 &agent.options.reasoning,
+                &agent.options.mode,
             )?;
             let next = self.managed(&c.id, c.folder.clone(), agent, c.delegated)?;
             next.copy_draft_from(c);
@@ -960,6 +961,7 @@ impl App {
         if !agent.kind.supports_chat() {
             return Err("Choose Codex, Claude or Ryn Native for a managed chat.".into());
         }
+        let agent = crate::modes::restrict(agent, delegated);
         let previous = self.chats.borrow().get(id).cloned();
         if let Some(ref c) = previous {
             if c.busy() || c.selected_agent() == agent {
@@ -1001,7 +1003,7 @@ impl App {
         }
         page.add(&column(&top));
         let (scroll, transcript) = transcript();
-        let selector = Selector::new(&agent);
+        let selector = Selector::new(&agent, id == MAIN, delegated);
         let placeholder = label("", "chat-placeholder");
         let (composer, entry, send, cancel) = composer(&placeholder, &profile, &selector);
         // The command list floats over the end of the transcript, just above
@@ -1270,6 +1272,9 @@ impl App {
         if let Some(effort) = binding.effort {
             a.options.reasoning = effort;
         }
+        if let Some(mode) = binding.mode {
+            a.options.mode = mode;
+        }
         let chat = self.managed(id, Some(path), a, binding.delegated)?;
         if binding.archived
             && let Err(error) = db.set_archived(id, false)
@@ -1342,12 +1347,13 @@ impl App {
         let agent = if main {
             w.resolve(&self.agents.borrow(), None, "", "")?
         } else {
-            c.selector.apply(w.resolve(
+            let agent = c.selector.apply(w.resolve(
                 &self.agents.borrow(),
                 c.folder.as_deref(),
                 &c.agent.borrow().id,
                 "",
-            )?)
+            )?);
+            crate::modes::restrict(agent, c.delegated)
         };
         if agent != c.selected_agent() {
             let visible = self.ui.pages.visible_child().as_ref() == Some(c.page.upcast_ref());
@@ -1438,10 +1444,10 @@ impl App {
             )?;
         }
         db.0.query(
-            "INSERT INTO ryn_runs(chat,agent,model,effort,remote,delegated,state) VALUES(?,?,?,?,?,?,'Working')
+            "INSERT INTO ryn_runs(chat,agent,model,effort,mode,remote,delegated,state) VALUES(?,?,?,?,?,?,?,'Working')
              ON CONFLICT(chat) DO UPDATE SET agent=excluded.agent, model=excluded.model,
-             effort=excluded.effort, remote=excluded.remote, state='Working'",
-            &[&c.id, &agent.id, &agent.options.model, &agent.options.reasoning, &remote, if c.delegated { "1" } else { "0" }],
+             effort=excluded.effort, mode=excluded.mode, remote=excluded.remote, state='Working'",
+            &[&c.id, &agent.id, &agent.options.model, &agent.options.reasoning, &agent.options.mode, &remote, if c.delegated { "1" } else { "0" }],
         )?;
         if pos == 1
             && let Some(title) = c.title.borrow().as_deref()
@@ -1497,6 +1503,7 @@ impl App {
                         }
                         let _ = tx.send(app.authorize(&c, &msg));
                     }
+                    Event::PlanApproved => c.leave_plan(&app),
                     Event::Call(name, args, mut tx) => {
                         if tx.is_closed() || c.running.borrow().is_none() {
                             continue;

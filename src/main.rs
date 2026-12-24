@@ -12,6 +12,7 @@ mod icons;
 mod landing;
 mod memory;
 mod modal;
+mod modes;
 mod picker;
 mod preferences;
 mod profile;

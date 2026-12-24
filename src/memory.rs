@@ -6,22 +6,29 @@ use crate::{
 use serde_json::{Value, json};
 
 pub fn install(db: &Connection) -> Result<()> {
-    let has_effort = || {
+    let has = |column: &str| {
         db.query(
-            "SELECT 1 FROM pragma_table_info('ryn_runs') WHERE name='effort'",
-            &[],
+            "SELECT 1 FROM pragma_table_info('ryn_runs') WHERE name=?",
+            &[column],
         )
         .map(|rows| !rows.is_empty())
     };
-    if has_effort()? {
+    if has("mode")? {
         return Ok(());
     }
     db.query("BEGIN IMMEDIATE", &[])?;
-    if !has_effort()? && !db.query("PRAGMA table_info(ryn_runs)", &[])?.is_empty() {
-        db.query("ALTER TABLE ryn_runs ADD COLUMN effort TEXT", &[])?;
+    if !db.query("PRAGMA table_info(ryn_runs)", &[])?.is_empty() {
+        for column in ["effort", "mode"] {
+            if !has(column)? {
+                db.query(
+                    &format!("ALTER TABLE ryn_runs ADD COLUMN {column} TEXT"),
+                    &[],
+                )?;
+            }
+        }
     }
     for sql in [
-        "CREATE TABLE IF NOT EXISTS ryn_runs(chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE, agent TEXT, model TEXT, remote TEXT, delegated INTEGER, state TEXT, effort TEXT)",
+        "CREATE TABLE IF NOT EXISTS ryn_runs(chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE, agent TEXT, model TEXT, remote TEXT, delegated INTEGER, state TEXT, effort TEXT, mode TEXT)",
         "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, scope TEXT NOT NULL, body TEXT NOT NULL, pinned INTEGER DEFAULT 0, enabled INTEGER DEFAULT 1, source TEXT, origin TEXT, boundary INTEGER, UNIQUE(source,boundary))",
         "CREATE INDEX IF NOT EXISTS notes_scope ON notes(scope,pinned)",
         "CREATE TABLE IF NOT EXISTS run_usage(chat TEXT REFERENCES chats(id) ON DELETE CASCADE, profile TEXT, model TEXT, tokens INTEGER, turns INTEGER, PRIMARY KEY(chat,profile,model))",
@@ -39,6 +46,8 @@ pub struct Binding {
     pub agent: String,
     pub model: String,
     pub effort: Option<String>,
+    /// The chat's approval mode, once one was saved.
+    pub mode: Option<String>,
     pub remote: String,
     pub delegated: bool,
     pub archived: bool,
@@ -199,7 +208,7 @@ impl History {
     pub fn binding(&self, id: &str) -> Result<Option<Binding>> {
         let rows = self.0.query(
             "SELECT agent, model, effort, effort IS NOT NULL, remote, delegated, project_path,
-             EXISTS(SELECT 1 FROM archived_chats WHERE chat=chats.id)
+             EXISTS(SELECT 1 FROM archived_chats WHERE chat=chats.id), mode, mode IS NOT NULL
              FROM ryn_runs JOIN chats ON chat=id WHERE chat=?",
             &[id],
         )?;
@@ -211,15 +220,31 @@ impl History {
             delegated: row[5] == "1",
             project: (&row[6]).into(),
             archived: row[7] == "1",
+            mode: (row[9] == "1").then(|| row[8].clone()),
         }))
     }
 
-    pub fn select_model(&self, chat: &str, agent: &str, model: &str, effort: &str) -> Result<()> {
+    /// Saves a chat's profile, model, effort and approval mode. A new profile
+    /// or model starts a new CLI session; a new effort or mode keeps it.
+    pub fn select_model(
+        &self,
+        chat: &str,
+        agent: &str,
+        model: &str,
+        effort: &str,
+        mode: &str,
+    ) -> Result<()> {
         self.0.query(
-            "UPDATE ryn_runs SET agent=?1, model=?2, effort=?3,
+            "UPDATE ryn_runs SET agent=?1, model=?2, effort=?3, mode=?5,
              remote=CASE WHEN agent=?1 AND model=?2 THEN remote ELSE '' END WHERE chat=?4",
-            &[agent, model, effort, chat],
+            &[agent, model, effort, chat, mode],
         )?;
+        Ok(())
+    }
+
+    pub fn select_mode(&self, chat: &str, mode: &str) -> Result<()> {
+        self.0
+            .query("UPDATE ryn_runs SET mode=? WHERE chat=?", &[mode, chat])?;
         Ok(())
     }
 
@@ -248,10 +273,15 @@ mod tests {
         let db = History::open(temp.path()).unwrap();
         let binding = || db.binding("c").unwrap().unwrap();
         assert_eq!(binding().effort, None);
-        db.select_model("c", "p", "a", "high").unwrap();
+        assert_eq!(binding().mode, None);
+        db.select_model("c", "p", "a", "high", "plan").unwrap();
         assert_eq!(binding().remote, "session");
         assert_eq!(binding().effort.as_deref(), Some("high"));
-        db.select_model("c", "p", "b", "").unwrap();
+        assert_eq!(binding().mode.as_deref(), Some("plan"));
+        db.select_mode("c", "acceptEdits").unwrap();
+        assert_eq!(binding().remote, "session");
+        assert_eq!(binding().mode.as_deref(), Some("acceptEdits"));
+        db.select_model("c", "p", "b", "", "").unwrap();
         assert_eq!(binding().remote, "");
         assert_eq!(binding().effort.as_deref(), Some(""));
         assert!(binding().delegated);

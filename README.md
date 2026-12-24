@@ -46,6 +46,14 @@ Open **Orchestrator** at the top of the sidebar for the main chat. It is always 
 
 The main conversation persists across restarts. Use the controls below the text area in any managed chat to choose a profile, model and reasoning effort. The check marks your current selection. Changing profiles keeps your draft and uses the new profile’s model and effort. Choosing a different model resets effort to its default. Project chat selections stay with that conversation. **Manage profiles…** opens profile settings.
 
+Claude Code and Codex project chats also have an approval mode picker beside effort. It sets how much the agent may do before it asks you. Each mode has its own icon, and the change applies from your next message without starting a new session.
+
+- **Claude Code:** **Ask first**, **Accept edits**, **Plan**, **Auto**, **Don’t ask** or **Bypass permissions**. Ryn passes the mode with `--permission-mode`. In **Plan**, Claude shows its plan in the approval dialog. Approving it starts the work, and the chat returns to the profile’s mode, or **Ask first** if the profile has none. **Auto** is unavailable for models that don’t support it.
+- **Codex:** **Read only**, **Auto** or **Full access**. These set the Codex sandbox and approval policy, like Codex’s own `/approvals`.
+- **CLI default** uses the CLI’s own settings. For Claude, the menu shows which mode that is when the CLI reports it.
+
+**Bypass permissions** and **Full access** run tools without asking. They appear in red and ask for confirmation before you switch to them. Delegated chats can’t use them and fall back to the CLI default. The orchestrator stays read-only and has no picker. Ryn’s own tool permissions apply in every mode. Anything a mode doesn’t approve on its own still comes to Ryn’s approval dialog.
+
 Ryn Native requests `GET /models` from the saved base URL when you select a provider in the profile editor or open a chat. Discovery sends no prompts or project files. Open the model picker to see reported token limits. Use **Refresh models** in the picker to check again. OpenAI-compatible servers can return just model IDs. Ryn leaves missing limits unknown and keeps your generation settings and workspace context budgets unchanged.
 
 Replies show the model’s thinking above the answer when the model shares it. It opens while the model thinks and folds to **Thought for 12s** when the answer starts; click it to read the reasoning and the tool steps taken. Thinking is saved with each reply. Ryn Native reads `reasoning_content` or `reasoning` from the server, or `<think>` tags in the reply. Claude Code shares its thinking blocks and Codex shares reasoning summaries; raw reasoning appears only from models that send it.
@@ -96,7 +104,7 @@ Authentication stays with the installed harness. Use credentials authorized for 
 
 ## Agent profiles
 
-Open **Settings → Agents → Agent profiles → Add profile** or click **+** beside a project and choose **Add profile…** to create your first profile. Choose an agent and keep the suggested name or type your own. For Codex and Claude, leave the model blank to use the CLI default. Choose **Terminal** or **Managed chat**, then click **Create profile**. Pressing **Enter** in the name field also saves the profile. Select **Make default** to change the launcher for future chats. The first profile is the default. The pencil opens editing and removal. Removing the default promotes the next profile.
+Open **Settings → Agents → Agent profiles → Add profile** or click **+** beside a project and choose **Add profile…** to create your first profile. Choose an agent and keep the suggested name or type your own. For Codex and Claude, leave the model blank to use the CLI default. Choose **Terminal** or **Managed chat** and an optional **Approval mode** for new chats, then click **Create profile**. Terminal chats start the CLI in that mode. Pressing **Enter** in the name field also saves the profile. Select **Make default** to change the launcher for future chats. The first profile is the default. The pencil opens editing and removal. Removing the default promotes the next profile.
 
 - **Codex** and **Claude** support local chat history. Use **Default** for your CLI login. Open **CLI settings** to set a config folder for a separate account. This sets `CODEX_HOME` or `CLAUDE_CONFIG_DIR` for checks, sign-in and chats.
 - Choose **Custom** under **CLI settings → Configuration** to change how Codex or Claude starts while keeping chat capture. For direct terminal chats, ryn adds `--no-daemon` to Codex and `--session-id <uuid>` to Claude.
