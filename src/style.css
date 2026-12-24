@@ -103,11 +103,32 @@ window.ryn decoration {
   background: #ac3649;
 }
 .ryn .crumb {
-  margin-left: 12px;
+  /* The project's button pads its own name by 8px. */
+  margin-left: 4px;
   font-size: 13px;
 }
 .ryn .crumb-title {
   font-weight: 500;
+}
+/* The project in the breadcrumb, which opens its menu. */
+.ryn .crumb-link {
+  padding: 3px 8px;
+  margin: 0;
+  min-height: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+}
+.ryn .crumb-link:hover {
+  background: @ryn_hover;
+  border-color: @ryn_divider;
+}
+.ryn .crumb-link:hover .muted,
+.ryn .crumb-link:hover {
+  color: @ryn_text;
+}
+.ryn .crumb-link:active {
+  background: @ryn_divider;
 }
 .ryn .slash {
   color: @ryn_slash;

@@ -15,7 +15,7 @@ On startup, **Home** lists only projects you have added. Press **Ctrl + Shift + 
 
 Click a project folder in Home or the sidebar to collapse or expand its sidebar list of chats and terminals. Your current session stays open. Click a session to switch to it, or click **+** beside a project to choose **Open terminal** or start a chat with an allowed agent profile. If the project overrides its default profile’s model, choose **Project default** to use that model. The sidebar **+** appears on hover. Use the × on a Home row to remove its saved path. Files, active sessions and agent history stay intact.
 
-Drag the sidebar's right edge to make it wider. ryn keeps the width you choose. Double-click the edge to go back to the narrowest width.
+Click the project's name at the top of the window to open its menu: open a terminal, start a chat or change its defaults. Drag the sidebar's right edge to make it wider. ryn keeps the width you choose. Double-click the edge to go back to the narrowest width.
 
 Confirmations, approvals, alerts, editors and file pickers open inside the main window. Click the blurred area to dismiss the topmost dialog. If an editor or Settings has unsaved changes, choose **Keep editing** or **Discard changes**. Clicking outside that confirmation keeps your draft.
 

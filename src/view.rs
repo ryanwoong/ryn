@@ -168,6 +168,8 @@ pub struct View {
     pub page_title: Label,
     pub shell: Button,
     pub project_crumb: Box,
+    /// The project's name in the breadcrumb, which opens its menu.
+    pub project_open: Button,
     pub landing: Landing,
     pub archive_button: Button,
     pub orchestrator: Button,
@@ -262,9 +264,14 @@ impl View {
         let page_title = label("Home", "crumb-title");
         page_title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         page_title.set_max_width_chars(32);
-        let project_crumb = Box::new(Horizontal, 10);
-        project_crumb.add(&icon(Folder, 16));
-        project_crumb.add(&folder_name);
+        let project_crumb = Box::new(Horizontal, 2);
+        let project_name = Box::new(Horizontal, 8);
+        project_name.add(&icon(Folder, 16));
+        project_name.add(&folder_name);
+        let project_open = button("crumb-link", &project_name);
+        project_open.set_focus_on_click(false);
+        project_open.set_valign(gtk::Align::Center);
+        project_crumb.add(&project_open);
         project_crumb.add(&label("/", "slash"));
         crumb.add(&project_crumb);
         crumb.add(&page_title);
@@ -361,6 +368,7 @@ impl View {
             setup_profile,
             archive,
             project_crumb,
+            project_open,
             pages,
             preferences,
             settings,

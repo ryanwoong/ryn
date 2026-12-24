@@ -251,6 +251,13 @@ impl App {
         let ui = &app.ui;
         Self::connect_general(app);
         Self::connect_sidebar_resize(app);
+        ui.project_open
+            .connect_clicked(clone!(@weak app => move |button| {
+                let folder = app.folder.borrow().clone();
+                if let Some(path) = folder {
+                    app.project_menu(button, &path);
+                }
+            }));
         Self::connect_settings_sections(app);
         ui.orchestrator
             .connect_clicked(clone!(@weak app=>move |_| app.open_main()));
@@ -344,7 +351,7 @@ impl App {
             gdk::keys::constants::N => {
                 let folder = self.folder.borrow().clone();
                 if let Some(path) = folder.filter(|path| self.registered(path)) {
-                    self.project_menu(&self.ui.project_crumb, &path);
+                    self.project_menu(&self.ui.project_open, &path);
                 } else {
                     self.go_home();
                 }
@@ -580,7 +587,10 @@ impl App {
         };
         self.ui.landing.expand(folder);
         ui.folder_name.set_text(&folder_name(folder));
-        ui.folder_name.describe(Some(&folder.to_string_lossy()));
+        ui.project_open.describe(Some(&format!(
+            "{}\nOpen a terminal, start a chat or see the project’s options",
+            folder.to_string_lossy()
+        )));
     }
 
     fn show_session(&self, id: usize) {
