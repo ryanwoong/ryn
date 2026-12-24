@@ -800,6 +800,84 @@ window.ryn decoration {
   font-size: 15px;
 }
 
+.ryn .md-h1 {
+  font-size: 21px;
+  font-weight: 700;
+}
+.ryn .md-h2 {
+  font-size: 18px;
+  font-weight: 700;
+}
+.ryn .md-h3 {
+  font-size: 16px;
+  font-weight: 700;
+}
+.ryn .md-h4 {
+  font-size: 15px;
+  font-weight: 700;
+}
+.ryn .md-quote {
+  padding: 2px 0 2px 12px;
+  border-left: 3px solid @ryn_card_edge;
+  color: @ryn_subtitle;
+}
+.ryn .md-marker {
+  min-width: 14px;
+  color: @ryn_muted;
+}
+.ryn .md-task {
+  color: @ryn_link;
+}
+.ryn separator.md-rule {
+  min-height: 1px;
+  margin: 4px 0;
+  background: @ryn_divider;
+}
+.ryn .md-code {
+  background: @ryn_canvas;
+  border: 1px solid @ryn_border;
+  border-radius: 10px;
+}
+.ryn .md-code-header {
+  padding: 4px 6px 4px 12px;
+  border-bottom: 1px solid @ryn_divider;
+}
+.ryn .md-code-lang {
+  font-size: 12px;
+  color: @ryn_muted;
+}
+.ryn .md-copy {
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  color: @ryn_muted;
+}
+.ryn .md-copy:hover {
+  background: @ryn_hover;
+  color: @ryn_link;
+}
+.ryn .md-code-text {
+  padding: 10px 12px;
+  font-family: "JetBrains Mono", monospace;
+  font-size: 13px;
+}
+.ryn .md-table {
+  border: 1px solid @ryn_border;
+  border-radius: 8px;
+}
+.ryn .md-cell {
+  padding: 6px 10px;
+  border-bottom: 1px solid @ryn_divider;
+}
+.ryn .md-cell.md-head {
+  font-weight: 700;
+  background: @ryn_hover;
+}
+.ryn .md-cell.md-even {
+  background: alpha(@ryn_hover, 0.5);
+}
+
 .ryn .chat-page {
   padding: 16px 26px 24px;
 }

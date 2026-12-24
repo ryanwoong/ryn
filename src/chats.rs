@@ -1,4 +1,5 @@
 mod commands;
+pub mod markdown;
 mod selector;
 use crate::{
     App, highlight,
