@@ -1360,6 +1360,11 @@ menu separator {
   margin: 4px;
 }
 
+/* Sidebar chat state: the working mark, or a dot and bold name for a reply
+   you haven't opened. */
+.ryn .session.unread .session-name {
+  font-weight: 700;
+}
 .ryn .session.dragging {
   opacity: 0.4;
 }

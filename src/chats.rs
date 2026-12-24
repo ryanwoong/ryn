@@ -45,11 +45,16 @@ pub struct Chat {
     profile: gtk::Button,
     profile_name: gtk::Label,
     sidebar_name: gtk::Label,
+    /// The sidebar row's button, named for screen readers.
+    sidebar_open: gtk::Button,
     title: RefCell<Option<String>>,
     placeholder: gtk::Label,
     selector: Rc<Selector>,
     status: gtk::Label,
-    sidebar_status: gtk::Label,
+    /// Where the sidebar row shows the working mark or the new-reply dot.
+    sidebar_state: gtk::Box,
+    working: RefCell<Option<thinking::Thinking>>,
+    unread: std::cell::Cell<bool>,
     transcript: gtk::Box,
     follow: std::cell::Cell<bool>,
     anchor: std::cell::Cell<Option<f64>>,
@@ -105,7 +110,56 @@ impl Chat {
         let text = text.replace('\0', "�");
         self.status.set_text(&text);
         self.status.describe(Some(&text));
-        self.sidebar_status.set_text(&text);
+    }
+    /// Shows the working mark in the sidebar while a turn runs.
+    fn set_working(&self, busy: bool) {
+        if busy == self.working.borrow().is_some() {
+            return;
+        }
+        if let Some(mark) = self.working.take() {
+            mark.stop("");
+        }
+        if busy {
+            let mark = thinking::Thinking::new(16);
+            mark.set_text("");
+            self.working.replace(Some(mark));
+        }
+        self.show_sidebar_state();
+    }
+    /// Marks a reply you haven't seen: a bold name and a dot in the sidebar.
+    pub fn set_unread(&self, unread: bool) {
+        if self.unread.replace(unread) == unread {
+            return;
+        }
+        let row = self.row.style_context();
+        if unread {
+            row.add_class("unread");
+        } else {
+            row.remove_class("unread");
+        }
+        self.name_sidebar_row();
+        self.show_sidebar_state();
+    }
+    fn name_sidebar_row(&self) {
+        if let Some(accessible) = self.sidebar_open.accessible() {
+            let title = self.sidebar_name.text();
+            if self.unread.get() {
+                accessible.set_name(&format!("{title}, new reply"));
+            } else {
+                accessible.set_name(&title);
+            }
+        }
+    }
+    fn show_sidebar_state(&self) {
+        for child in self.sidebar_state.children() {
+            self.sidebar_state.remove(&child);
+        }
+        if let Some(mark) = self.working.borrow().as_ref() {
+            self.sidebar_state.add(&mark.row);
+        } else if self.unread.get() {
+            self.sidebar_state.add(&unread_dot());
+        }
+        self.sidebar_state.show_all();
     }
     fn lock(&self, busy: bool) {
         self.active.set(busy);
@@ -114,6 +168,7 @@ impl Chat {
         self.cancel.set_sensitive(busy);
         self.cancel.set_visible(busy);
         self.send.set_visible(!busy);
+        self.set_working(busy);
         self.show_status(if busy { "Working…" } else { "Ready" });
     }
     fn draft(&self) -> glib::GString {
@@ -303,6 +358,28 @@ pub fn message(
     }
     row.add(&body);
     (row, body)
+}
+/// The dot beside a sidebar chat whose reply you haven't opened.
+fn unread_dot() -> gtk::DrawingArea {
+    let dot = styled(gtk::DrawingArea::new(), "unread-dot");
+    dot.set_size_request(16, 16);
+    dot.set_valign(gtk::Align::Center);
+    dot.connect_draw(|area, cr| {
+        if let Some(color) = area.style_context().lookup_color("ryn_primary") {
+            let (w, h) = (area.allocated_width(), area.allocated_height());
+            cr.set_source_rgba(color.red(), color.green(), color.blue(), 1.);
+            cr.arc(
+                f64::from(w) / 2.,
+                f64::from(h) / 2.,
+                3.5,
+                0.,
+                std::f64::consts::TAU,
+            );
+            let _ = cr.fill();
+        }
+        glib::Propagation::Proceed
+    });
+    dot
 }
 /// Centers `child` in the reading column, keeping a gutter on narrow windows.
 fn column(child: &impl IsA<gtk::Widget>) -> crate::clamp::Clamp {
@@ -539,6 +616,7 @@ impl App {
     }
 
     pub fn focus_chat(&self, c: &Chat) {
+        c.set_unread(false);
         if c.id == MAIN {
             self.ui.window.set_urgency_hint(false);
         }
@@ -598,9 +676,9 @@ impl App {
             self.dismiss_chat(c);
         }
         let db = History::open(&self.data)?;
-        let title = match previous {
-            Some(c) => c.title.borrow().clone(),
-            None => db.title(id)?,
+        let (title, unread) = match &previous {
+            Some(c) => (c.title.borrow().clone(), c.unread.get()),
+            None => (db.title(id)?, false),
         };
         let page = styled(gtk::Box::new(Vertical, 12), "chat-page");
         if id != MAIN {
@@ -637,10 +715,9 @@ impl App {
         let picker = Picker::new();
         page.add(&column(&picker.scroll));
         page.add(&column(&composer));
-        let sidebar_status = label("", "session-status");
-        sidebar_status.set_max_width_chars(9);
-        sidebar_status.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        let (row, open, sidebar_name) = crate::view::session_row(agent.kind, "", &sidebar_status);
+        let sidebar_state = styled(gtk::Box::new(Horizontal, 0), "session-state");
+        sidebar_state.set_valign(gtk::Align::Center);
+        let (row, open, sidebar_name) = crate::view::session_row(agent.kind, "", &sidebar_state);
         let c = Rc::new(Chat {
             id: id.into(),
             folder,
@@ -651,11 +728,14 @@ impl App {
             profile,
             profile_name,
             sidebar_name,
+            sidebar_open: open.clone(),
             title: RefCell::new(title),
             placeholder,
             selector,
             status,
-            sidebar_status,
+            sidebar_state,
+            working: Default::default(),
+            unread: Default::default(),
             transcript,
             follow: std::cell::Cell::new(true),
             anchor: Default::default(),
@@ -670,7 +750,10 @@ impl App {
             running: Default::default(),
             pending: Default::default(),
         });
+        c.sidebar_name
+            .connect_label_notify(clone!(@weak c => move |_| c.name_sidebar_row()));
         c.update_profile_name();
+        c.set_unread(unread);
         let adjustment = scroll.vadjustment();
         adjustment.connect_value_changed(clone!(@weak c => move |a| {
             if c.anchor.get().is_none() {
@@ -1028,6 +1111,9 @@ impl App {
                 if let Err(e) = app.finish(&c, record, pos + 1, result, summarize) {
                     c.show_status(&e);
                     app.error(&e)
+                }
+                if app.ui.pages.visible_child().as_ref() != Some(c.page.upcast_ref()) {
+                    c.set_unread(true);
                 }
                 if !c.pending.borrow().is_empty() {
                     let msg = c.pending.take().join("\n");

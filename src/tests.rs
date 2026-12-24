@@ -1360,6 +1360,9 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     assert_eq!(parent.selected_agent().options.reasoning, "high");
     assert_eq!(parent.selected_agent().options.model, "main");
     let context = glib::MainContext::default();
+    app.focus_chat(&parent);
+    let unread = || worker.row.style_context().has_class("unread");
+    assert!(!unread());
     context
         .block_on(app.execute_tool(
             &parent,
@@ -1368,6 +1371,9 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
         ))
         .unwrap();
     wait_for(|| !worker.busy());
+    // The reply came while another chat was open, so the sidebar marks it.
+    wait_for(unread);
+    assert!(!has_label(worker.row.upcast_ref(), "Ready"));
     let messages = db.read(&worker.id).unwrap();
     assert_eq!(messages[2].text, "/ryn-worker Follow up");
     assert_eq!(messages[3].text, "Work done");
@@ -1383,6 +1389,7 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     private.save(&app.config).unwrap();
     app.focus_chat(&worker);
     assert!(worker.page.is_child_visible());
+    assert!(!unread());
     app.show_archive();
     let archive = app.ui.archive.upcast_ref();
     assert!(!has_label(archive, "/ryn-worker Test assignment"));
