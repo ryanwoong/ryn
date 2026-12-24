@@ -42,6 +42,10 @@ pub struct Summary {
     pub terminal: Option<TerminalProfile>,
 }
 
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub fn check_private_file(path: &Path) -> Result<(), String> {
     let meta = path.symlink_metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 {
@@ -217,6 +221,19 @@ impl History {
             .map(|mut row| row.remove(0)))
     }
 
+    /// The chat's first message on one line, as the sidebar names an untitled chat.
+    pub fn subject(&self, id: &str) -> Result<Option<String>, String> {
+        Ok(self
+            .0
+            .query(
+                "SELECT substr(body,1,120) FROM messages WHERE chat_id=? ORDER BY position LIMIT 1",
+                &[id],
+            )?
+            .pop()
+            .map(|row| one_line(&row[0]))
+            .filter(|text| !text.is_empty()))
+    }
+
     /// Each project's sidebar order, as chat IDs from top to bottom.
     pub fn order(
         &self,
@@ -293,7 +310,7 @@ impl History {
                 id: row[0].clone(),
                 folder: row[1].clone(),
                 profile: row[2].clone(),
-                title: row[3].split_whitespace().collect::<Vec<_>>().join(" "),
+                title: one_line(&row[3]),
                 updated: row[4].clone(),
                 managed: row[5] == "1",
                 archived: row[11] == "1",
@@ -408,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_order_survives_restarts() {
+    fn sidebar_order_and_subjects_survive_restarts() {
         let root = tempfile::tempdir().unwrap();
         let open = || History::open(root.path()).unwrap();
         let db = open();
@@ -422,6 +439,26 @@ mod tests {
         assert_eq!(order[std::path::Path::new("/one")], ["a", "new"]);
         assert_eq!(order[std::path::Path::new("/two")], ["c"]);
 
+        let chat = Chat {
+            id: "a".into(),
+            folder: "/one".into(),
+            profile: "Claude".into(),
+            native_id: String::new(),
+        };
+        assert_eq!(open().subject("a").unwrap(), None);
+        let text = |position, text: &str| Message {
+            position,
+            role: "user".into(),
+            text: text.into(),
+        };
+        open()
+            .store(&chat, &[text(2, "later"), text(1, "  Fix the\n navbar  ")])
+            .unwrap();
+        assert_eq!(
+            open().subject("a").unwrap().as_deref(),
+            Some("Fix the navbar")
+        );
+        assert_eq!(open().list().unwrap()[0].title, "Fix the navbar");
         open().delete("a").unwrap();
         assert_eq!(
             open().order().unwrap()[std::path::Path::new("/one")],

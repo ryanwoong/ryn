@@ -1397,8 +1397,8 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
     session_action(&worker.row, "Rename");
     let editor = record_editor("Rename session");
     let input = find_widget::<gtk::Entry>(editor.upcast_ref()).unwrap();
-    assert_eq!(input.text(), "ryn local");
-    assert_eq!(input.selection_bounds(), Some((0, 9)));
+    assert_eq!(input.text(), "/ryn-worker Test assignment");
+    assert_eq!(input.selection_bounds(), Some((0, 27)));
     input.set_text("Unfinished name");
     for exit in ["Cancel", "Escape", "Backdrop", "Close"] {
         glib::idle_add_local_once(move || {
@@ -1423,7 +1423,10 @@ fn native_workspace(app: &Rc<App>, folder: &Path) {
         assert_eq!(editor.is_visible(), exit != "Close");
         assert_eq!(input.text(), "Unfinished name");
     }
-    assert!(has_label(worker.row.upcast_ref(), "ryn local"));
+    assert!(has_label(
+        worker.row.upcast_ref(),
+        "/ryn-worker Test assignment"
+    ));
     rename_session(&worker.row, "Check files");
     assert_eq!(app.ui.page_title.text(), "Check files");
     assert_eq!(worker.selected_agent().name, "ryn local");

@@ -48,6 +48,8 @@ pub struct Chat {
     /// The sidebar row's button, named for screen readers.
     sidebar_open: gtk::Button,
     title: RefCell<Option<String>>,
+    /// The first message, which names the chat until it is renamed.
+    subject: RefCell<Option<String>>,
     placeholder: gtk::Label,
     selector: Rc<Selector>,
     status: gtk::Label,
@@ -96,8 +98,10 @@ impl Chat {
     fn update_profile_name(&self) {
         let name = &self.agent.borrow().name;
         self.profile_name.set_text(name);
+        let title = self.title.borrow();
+        let subject = self.subject.borrow();
         self.sidebar_name
-            .set_text(self.title.borrow().as_deref().unwrap_or(name));
+            .set_text(title.as_deref().or(subject.as_deref()).unwrap_or(name));
         self.placeholder
             .set_text(&format!("Message {name}…   / for commands"));
         let details = format!("Change profile · {name}");
@@ -680,6 +684,7 @@ impl App {
             Some(c) => (c.title.borrow().clone(), c.unread.get()),
             None => (db.title(id)?, false),
         };
+        let subject = db.subject(id)?;
         let page = styled(gtk::Box::new(Vertical, 12), "chat-page");
         if id != MAIN {
             page.style_context().add_class("project-chat");
@@ -730,6 +735,7 @@ impl App {
             sidebar_name,
             sidebar_open: open.clone(),
             title: RefCell::new(title),
+            subject: RefCell::new(subject),
             placeholder,
             selector,
             status,
@@ -1048,6 +1054,15 @@ impl App {
             && let Some(title) = c.title.borrow().as_deref()
         {
             db.rename(&c.id, title)?;
+        }
+        if c.subject.borrow().is_none() {
+            c.subject.replace(db.subject(&c.id)?);
+            c.update_profile_name();
+            if c.folder.is_some()
+                && self.ui.pages.visible_child().as_ref() == Some(c.page.upcast_ref())
+            {
+                self.ui.page_title.set_text(&c.sidebar_name.text());
+            }
         }
         let (send, rx) = async_channel::bounded(64);
         let (cancel, stop) = oneshot::channel();
