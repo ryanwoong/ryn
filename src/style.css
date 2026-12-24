@@ -864,8 +864,11 @@ window.ryn decoration {
   font-size: 13px;
   font-weight: 600;
 }
+/* The global selection sets white text for its solid purple; this lighter
+   tint needs the normal text color to stay readable. */
 .ryn .message-bubble label selection {
   background: alpha(@ryn_focus, 0.35);
+  color: @ryn_text;
 }
 
 .ryn .message-bubble link {
