@@ -22,6 +22,7 @@ mod sqlite;
 mod terminal;
 mod theme;
 mod tools;
+mod traces;
 mod transitions;
 mod view;
 mod workspace;
@@ -126,6 +127,7 @@ impl App {
         app.refresh_projects();
         app.load_order();
         app.load_saved_chats();
+        app.import_traces();
         app.go_home();
         app
     }

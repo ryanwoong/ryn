@@ -1,4 +1,4 @@
-mod chain;
+pub(crate) mod chain;
 mod commands;
 pub mod markdown;
 mod selector;
@@ -261,6 +261,14 @@ impl Chat {
         if let Some(chain) = chain {
             chain.think(delta);
         }
+    }
+    /// What the live reply has written so far.
+    fn partial(&self) -> String {
+        self.live
+            .borrow()
+            .as_ref()
+            .map(|live| live.text.clone())
+            .unwrap_or_default()
     }
     /// The finished thinking chain of the live reply, ready to save.
     fn chain(&self) -> Option<String> {
@@ -828,6 +836,36 @@ impl App {
         self.chats.borrow_mut().insert(id.into(), c.clone());
         Ok(c)
     }
+    /// Looks up older replies' steps in Claude Code's and Codex's own session
+    /// files, once per chat, then shows them in open chats.
+    pub fn import_traces(self: &Rc<Self>) {
+        let data = self.data.clone();
+        let weak = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            let changed = gtk::gio::spawn_blocking(move || {
+                crate::traces::import(&data, &crate::traces::Sources::new())
+            })
+            .await;
+            let Some(app) = weak.upgrade() else { return };
+            let changed = match changed {
+                Ok(Ok(changed)) => changed,
+                Ok(Err(e)) => return eprintln!("Could not read older steps ({e})"),
+                Err(_) => return,
+            };
+            let Ok(db) = History::open(&app.data) else {
+                return;
+            };
+            let chats = app.chats.borrow().clone();
+            for id in changed {
+                if let Some(c) = chats.get(&id)
+                    && !c.busy()
+                    && let Err(e) = c.render(&db, i64::MAX)
+                {
+                    eprintln!("Could not show older steps ({e})");
+                }
+            }
+        });
+    }
     fn rename_chat(&self, c: &Chat, title: &str) -> Result<()> {
         History::open(&self.data)?.rename(&c.id, title)?;
         c.title.replace(Some(title.into()));
@@ -1172,6 +1210,30 @@ impl App {
             }
             if summarize {
                 db.summarize(&c.id, &c.scope(), pos)?
+            }
+        } else {
+            // Keep what a stopped or failed turn showed: its partial answer and steps.
+            let partial = c.partial();
+            let chain = c.chain();
+            if !partial.trim().is_empty() || chain.is_some() {
+                let text = if !partial.trim().is_empty() {
+                    partial
+                } else if state == "Stopped" {
+                    "_Stopped before answering._".into()
+                } else {
+                    "_Ended before answering._".into()
+                };
+                db.store(
+                    &record,
+                    &[Message {
+                        position: pos,
+                        role: "assistant".into(),
+                        text,
+                    }],
+                )?;
+                if let Some(chain) = chain {
+                    db.save_thinking(&c.id, pos, &chain)?;
+                }
             }
         }
         db.0.query(

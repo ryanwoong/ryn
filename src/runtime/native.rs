@@ -375,16 +375,8 @@ fn truncate(text: &str, max: usize) -> String {
 }
 
 /// Names a tool step for the thinking chain, with what it acts on.
-fn step(name: &str, args: Option<&Value>) -> String {
-    let target = args.and_then(|args| {
-        ["path", "query", "chat", "project"]
-            .iter()
-            .find_map(|key| args[*key].as_str().filter(|s| !s.trim().is_empty()))
-    });
-    match target {
-        Some(target) => format!("Using {name} · {}", truncate(target.trim(), 80)),
-        None => format!("Using {name}"),
-    }
+fn step(name: &str, args: Option<&Value>, folder: &std::path::Path) -> String {
+    crate::traces::describe(name, args.unwrap_or(&Value::Null), folder)
 }
 
 async fn send(events: &Events, text: String, thinking: String) -> Result<()> {
@@ -485,7 +477,11 @@ pub async fn complete(mut turn: Turn) -> Result<Output> {
                 call["function"]["arguments"].as_str().unwrap_or_default(),
             );
             turn.events
-                .send(Event::Progress(step(name, args.as_ref().ok())))
+                .send(Event::Progress(step(
+                    name,
+                    args.as_ref().ok(),
+                    &turn.folder,
+                )))
                 .await?;
             let result = match args {
                 Ok(args) => servers.call(&turn, name, args).await,
@@ -620,10 +616,17 @@ mod tests {
             ("Hi", "Hmm.")
         );
         assert_eq!(
-            step("ryn_files", Some(&json!({"path":"README.md"}))),
+            step(
+                "ryn_files",
+                Some(&json!({"path":"README.md"})),
+                std::path::Path::new("")
+            ),
             "Using ryn_files · README.md"
         );
-        assert_eq!(step("ryn_chats", None), "Using ryn_chats");
+        assert_eq!(
+            step("ryn_chats", None, std::path::Path::new("")),
+            "Using ryn_chats"
+        );
     }
 
     #[test]

@@ -277,9 +277,13 @@ impl App {
     }
 
     fn read_chat(self: &Rc<Self>, chat: &Rc<Summary>) {
-        let (messages, title) = match History::open(&self.data)
-            .and_then(|db| Ok((db.read(&chat.id)?, db.title(&chat.id)?)))
-        {
+        let (messages, title, steps) = match History::open(&self.data).and_then(|db| {
+            Ok((
+                db.read(&chat.id)?,
+                db.title(&chat.id)?,
+                db.thinking(&chat.id, 0)?,
+            ))
+        }) {
             Ok(data) => data,
             Err(e) => return self.error(&format!("Could not read saved chat ({e})")),
         };
@@ -359,6 +363,12 @@ impl App {
                 if user { "You" } else { &chat.profile },
                 "profile-name",
             ));
+            if let Some(chain) = steps
+                .get(&message.position)
+                .and_then(|json| crate::chats::chain::Chain::saved(json))
+            {
+                block.add(&chain.root);
+            }
             let text = label(&message.text, "message-body");
             text.set_line_wrap(true);
             text.set_line_wrap_mode(gtk::pango::WrapMode::WordChar);

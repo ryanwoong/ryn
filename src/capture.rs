@@ -2,6 +2,7 @@ use crate::{
     history::{Chat, History, Message, TerminalProfile},
     profile::{Agent, Launch, Profile},
     sqlite::Connection,
+    traces::{self, message_text},
 };
 use gtk::glib;
 use serde_json::Value;
@@ -33,6 +34,8 @@ pub struct Capture {
     profile: TerminalProfile,
     source: Source,
     cursor: i64,
+    /// Steps since the last reply, carried between reads of a Claude session.
+    segments: traces::Segments,
 }
 
 impl Capture {
@@ -123,11 +126,13 @@ impl Capture {
             },
             source,
             cursor: -1,
+            segments: Default::default(),
         }))
     }
 
     fn sync(&mut self, history: &History, pid: i32) -> Result<bool, String> {
-        let (next, messages) = match &mut self.source {
+        let folder = PathBuf::from(&self.chat.folder);
+        let (next, messages, steps) = match &mut self.source {
             Source::Codex { home } => {
                 if self.chat.native_id.is_empty() {
                     let Some(id) = codex_thread(home, pid)? else {
@@ -135,17 +140,45 @@ impl Capture {
                     };
                     self.chat.native_id = id;
                 }
-                codex_batch(home, &self.chat.native_id, self.cursor)?
+                let (next, messages) = codex_batch(home, &self.chat.native_id, self.cursor)?;
+                // Codex updates items in place, so read the thread's steps again.
+                let steps = if messages.is_empty() {
+                    Vec::new()
+                } else {
+                    codex_steps(home, &self.chat.native_id, &folder)?
+                };
+                (next, messages, steps)
             }
             Source::Claude { projects, file } => {
                 if file.is_none() {
                     *file = claude_file(projects, &self.chat.native_id)?;
                 }
                 let Some(path) = file else { return Ok(false) };
-                claude_batch(path, &self.chat.native_id, self.cursor.max(0))?
+                let (next, lines) =
+                    claude_lines(path, Some(&self.chat.native_id), self.cursor.max(0))?;
+                let mut messages = Vec::new();
+                let mut steps = Vec::new();
+                for (position, item) in lines {
+                    let role = item["type"].as_str().unwrap_or_default();
+                    if let Some(text) = message_text(&item["message"]["content"]) {
+                        messages.push(Message {
+                            position,
+                            role: role.into(),
+                            text,
+                        });
+                    }
+                    for event in traces::claude_events(&item, position, &folder) {
+                        steps.extend(self.segments.feed(event));
+                    }
+                }
+                (next, messages, steps)
             }
         };
         history.store_batch(&self.chat, &messages, Some(&self.profile))?;
+        for (position, record) in steps {
+            let json = serde_json::to_string(&record).map_err(|e| e.to_string())?;
+            history.save_steps(&self.chat.id, &position.to_string(), &json)?;
+        }
         self.cursor = next;
         Ok(!messages.is_empty())
     }
@@ -204,7 +237,20 @@ fn codex_batch(home: &Path, id: &str, cursor: i64) -> Result<(i64, Vec<Message>)
     Ok((next, messages))
 }
 
-fn claude_file(projects: &Path, id: &str) -> Result<Option<PathBuf>, String> {
+/// The steps before each reply in Codex thread `id`.
+fn codex_steps(home: &Path, id: &str, folder: &Path) -> Result<Vec<(i64, traces::Record)>, String> {
+    let rows = traces::codex_rows(
+        &Connection::open(&home.join("thread_history_1.sqlite"), true)?,
+        id,
+    )?;
+    let mut segments = traces::Segments::default();
+    Ok(traces::codex_events(&rows, folder)
+        .into_iter()
+        .filter_map(|event| segments.feed(event))
+        .collect())
+}
+
+pub fn claude_file(projects: &Path, id: &str) -> Result<Option<PathBuf>, String> {
     let dirs = match fs::read_dir(projects) {
         Ok(dirs) => dirs,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -217,13 +263,20 @@ fn claude_file(projects: &Path, id: &str) -> Result<Option<PathBuf>, String> {
         .find(|path| path.is_file()))
 }
 
-fn claude_batch(path: &Path, id: &str, cursor: i64) -> Result<(i64, Vec<Message>), String> {
+/// The complete user and assistant records of a Claude session file from
+/// byte `cursor` on, each with its byte offset, and the offset to read from
+/// next. With `session`, only that session's own records are kept.
+pub fn claude_lines(
+    path: &Path,
+    session: Option<&str>,
+    cursor: i64,
+) -> Result<(i64, Vec<(i64, Value)>), String> {
     let mut reader = BufReader::new(fs::File::open(path).map_err(|e| e.to_string())?);
     reader
         .seek(SeekFrom::Start(cursor as u64))
         .map_err(|e| e.to_string())?;
     let mut next = cursor;
-    let mut messages = Vec::new();
+    let mut records = Vec::new();
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -239,7 +292,7 @@ fn claude_batch(path: &Path, id: &str, cursor: i64) -> Result<(i64, Vec<Message>
         let Ok(item) = serde_json::from_slice::<Value>(&line) else {
             continue;
         };
-        if item["sessionId"] != id
+        if session.is_some_and(|id| item["sessionId"] != id)
             || ["isMeta", "isSidechain", "isCompactSummary"]
                 .iter()
                 .any(|key| item[*key] == true)
@@ -252,29 +305,9 @@ fn claude_batch(path: &Path, id: &str, cursor: i64) -> Result<(i64, Vec<Message>
         if item["message"]["role"] != role {
             continue;
         }
-        if let Some(text) = message_text(&item["message"]["content"]) {
-            messages.push(Message {
-                position,
-                role: role.into(),
-                text,
-            });
-        }
+        records.push((position, item));
     }
-    Ok((next, messages))
-}
-
-fn message_text(value: &Value) -> Option<String> {
-    let text = match value {
-        Value::String(s) => s.clone(),
-        Value::Array(parts) => parts
-            .iter()
-            .filter(|part| part["type"] == "text")
-            .filter_map(|part| part["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => return None,
-    };
-    (!text.trim().is_empty()).then(|| text.replace('\0', "�"))
+    Ok((next, records))
 }
 
 pub struct Recorder {
@@ -427,13 +460,21 @@ mod tests {
         writeln!(file, "{other}\n{user}").unwrap();
         let tools = json!({"type":"user","sessionId":id,"message":{"role":"user","content":[{"type":"tool_result","content":"private"}]}});
         writeln!(file, "{tools}").unwrap();
-        let agent = json!({"type":"assistant","sessionId":id,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"private"},{"type":"text","text":"First"},{"type":"text","text":"Second"}]}});
+        let read =
+            json!({"type":"tool_use","name":"Read","input":{"file_path":root.join("src/main.rs")}});
+        let agent = json!({"type":"assistant","sessionId":id,"message":{"role":"assistant","content":[{"type":"thinking","thinking":"Planning"},read,{"type":"text","text":"First"},{"type":"text","text":"Second"}]}});
         write!(file, "{agent}").unwrap();
         assert!(capture.sync(&db, 0).unwrap());
         assert_eq!(db.read(&id).unwrap().len(), 1);
         writeln!(file).unwrap();
         assert!(capture.sync(&db, 0).unwrap());
         assert!(!capture.sync(&db, 0).unwrap());
+        // The steps keep the reasoning and the file read, never the tool result.
+        let steps = db.thinking(&id, 0).unwrap();
+        assert_eq!(steps.len(), 1);
+        let chain = steps.values().next().unwrap();
+        assert!(chain.contains("Planning") && chain.contains("Reading src/main.rs"));
+        assert!(!chain.contains("private"));
         let mut resumed_launch = self::launch(root);
         let mut resumed = Capture::prepare(
             &Profile::Claude.into(),

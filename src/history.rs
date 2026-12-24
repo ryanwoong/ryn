@@ -129,6 +129,13 @@ impl History {
             )",
             &[],
         )?;
+        // Chats whose steps were looked up in their provider's session files.
+        db.query(
+            "CREATE TABLE IF NOT EXISTS trace_imports (
+                chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE
+            )",
+            &[],
+        )?;
         crate::memory::install(&db)?;
         Ok(Self(db))
     }
@@ -189,6 +196,17 @@ impl History {
             &[chat, &position.to_string(), chain],
         )?;
         Ok(())
+    }
+
+    /// Saves the steps behind a message if it is saved; true when it is.
+    pub fn save_steps(&self, chat: &str, position: &str, chain: &str) -> Result<bool, String> {
+        let rows = self.0.query(
+            "INSERT INTO message_thinking(chat_id,position,chain)
+             SELECT chat_id, position, ?3 FROM messages WHERE chat_id=?1 AND position=?2
+             ON CONFLICT(chat_id,position) DO UPDATE SET chain=excluded.chain RETURNING position",
+            &[chat, position, chain],
+        )?;
+        Ok(!rows.is_empty())
     }
 
     /// The saved thinking chains of a chat's messages from `first` on.

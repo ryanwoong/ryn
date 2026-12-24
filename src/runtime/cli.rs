@@ -259,6 +259,7 @@ async fn claude(turn: &Turn, mut cmd: Command, server: Value, input: Value) -> R
         .arg(json!({"mcpServers":{"ryn":server}}).to_string());
     let mut process = Process::start(&mut cmd)?;
     process.send(json!({"type":"user","message":{"role":"user","content":input},"session_id":"","parent_tool_use_id":null})).await?;
+    let mut tools = std::collections::HashMap::new();
     loop {
         let v = process.read().await?;
         match v["type"].as_str().unwrap_or_default() {
@@ -290,11 +291,19 @@ async fn claude(turn: &Turn, mut cmd: Command, server: Value, input: Value) -> R
                 } else if event["type"] == "content_block_start"
                     && event["content_block"]["type"] == "tool_use"
                 {
+                    // The input streams in after the name; name the step once it is complete.
                     let name = event["content_block"]["name"].as_str().unwrap_or("a tool");
-                    let name = name.strip_prefix("mcp__ryn__").unwrap_or(name);
-                    turn.events
-                        .send(Event::Progress(format!("Using {name}")))
-                        .await?
+                    tools.insert(event["index"].as_u64(), (name.to_owned(), String::new()));
+                } else if let Some(part) = event["delta"]["partial_json"].as_str() {
+                    if let Some((_, input)) = tools.get_mut(&event["index"].as_u64()) {
+                        input.push_str(part);
+                    }
+                } else if event["type"] == "content_block_stop"
+                    && let Some((name, input)) = tools.remove(&event["index"].as_u64())
+                {
+                    let input = serde_json::from_str(&input).unwrap_or(Value::Null);
+                    let step = crate::traces::describe(&name, &input, &turn.folder);
+                    turn.events.send(Event::Progress(step)).await?
                 }
             }
             "control_request" => {
@@ -374,7 +383,7 @@ async fn codex(turn: &Turn, cmd: Command, server: Value, input: Vec<Value>) -> R
                 turn.events.send(Event::Thinking("\n\n".into())).await?
             }
             "item/started" => {
-                if let Some(step) = codex_step(&p["item"]) {
+                if let Some(step) = crate::traces::codex_step(&p["item"], &turn.folder) {
                     turn.events.send(Event::Progress(step)).await?
                 }
             }
@@ -426,20 +435,6 @@ async fn codex(turn: &Turn, cmd: Command, server: Value, input: Vec<Value>) -> R
 }
 
 /// Names a Codex tool step for the thinking chain.
-fn codex_step(item: &Value) -> Option<String> {
-    let text = |key: &str| item[key].as_str().filter(|s| !s.is_empty());
-    Some(match item["type"].as_str()? {
-        "commandExecution" => format!("Running {}", text("command")?),
-        "mcpToolCall" | "dynamicToolCall" => format!("Using {}", text("tool")?),
-        "fileChange" => "Editing files".into(),
-        "webSearch" => match text("query") {
-            Some(query) => format!("Searching for {query}"),
-            None => "Searching the web".into(),
-        },
-        _ => return None,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -450,7 +445,7 @@ mod tests {
 
     #[test]
     fn codex_items_name_their_steps() {
-        let step = |item| codex_step(&item);
+        let step = |item| crate::traces::codex_step(&item, std::path::Path::new(""));
         assert_eq!(
             step(json!({"type":"commandExecution","command":"cargo test"})).as_deref(),
             Some("Running cargo test")

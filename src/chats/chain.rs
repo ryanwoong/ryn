@@ -11,70 +11,13 @@ use gtk::{
     glib,
     prelude::*,
 };
-use serde::{Deserialize, Serialize};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "text", rename_all = "lowercase")]
-pub enum Step {
-    Thinking(String),
-    Tool(String),
-}
-
-/// What is saved with a reply: its steps and how long it thought.
-#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Record {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub seconds: Option<u64>,
-    #[serde(default)]
-    pub steps: Vec<Step>,
-}
-
-impl Record {
-    /// Adds reasoning text; true when it starts a new step.
-    pub fn think(&mut self, delta: &str) -> bool {
-        if let Some(Step::Thinking(text)) = self.steps.last_mut() {
-            text.push_str(delta);
-            return false;
-        }
-        if delta.trim().is_empty() {
-            return false;
-        }
-        self.steps
-            .push(Step::Thinking(delta.trim_start().to_owned()));
-        true
-    }
-
-    pub fn tool(&mut self, text: &str) {
-        self.steps.push(Step::Tool(text.trim().to_owned()));
-    }
-
-    /// The header once thinking is done, such as "Thought for 12s · 3 steps".
-    pub fn summary(&self) -> String {
-        let thought = self.steps.iter().any(|s| matches!(s, Step::Thinking(_)));
-        let tools = self
-            .steps
-            .iter()
-            .filter(|s| matches!(s, Step::Tool(_)))
-            .count();
-        let verb = if thought { "Thought" } else { "Worked" };
-        let mut text = match self.seconds {
-            Some(0) | None => format!("{verb} briefly"),
-            Some(s) if s < 60 => format!("{verb} for {s}s"),
-            Some(s) => format!("{verb} for {}m {}s", s / 60, s % 60),
-        };
-        match tools {
-            0 => {}
-            1 => text.push_str(" · 1 step"),
-            n => text.push_str(&format!(" · {n} steps")),
-        }
-        text
-    }
-}
+pub use crate::traces::{Record, Step};
 
 pub struct Chain {
     pub root: gtk::Box,
