@@ -950,14 +950,17 @@ window.ryn decoration {
   color: @ryn_muted;
 }
 .ryn .md-copy {
-  min-height: 22px;
-  padding: 0 8px;
+  min-width: 26px;
+  min-height: 26px;
   border-radius: 6px;
-  font-size: 12px;
+}
+.ryn .md-copy .glyph {
   color: @ryn_muted;
 }
 .ryn .md-copy:hover {
   background: @ryn_hover;
+}
+.ryn .md-copy:hover .glyph {
   color: @ryn_link;
 }
 .ryn .md-code-text {

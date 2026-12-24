@@ -4,7 +4,7 @@
 //! read-only text view, so a selection can cross from one block to the
 //! next. Code blocks and tables stay widgets of their own, which a
 //! selection stops at.
-use crate::view::styled;
+use crate::{icons::Icon, view::styled};
 use gtk::{
     Orientation::{Horizontal, Vertical},
     TextWindowType, gdk,
@@ -73,22 +73,46 @@ pub fn plain(text: &str, class: &str) -> gtk::Label {
     label
 }
 
-/// A small button that copies `text` and says so for a moment.
-pub fn copy_button(text: &str) -> gtk::Button {
-    let copy = styled(gtk::Button::with_label("Copy"), "md-copy");
+/// A small icon button that copies `text`, named `name` for screen readers.
+/// A check mark replaces the icon for a moment once it has copied.
+pub fn copy_button(text: &str, name: &str) -> gtk::Button {
+    let copy = crate::view::button("md-copy", &glyph(Icon::Copy));
+    crate::view::name(&copy, name);
     copy.set_focus_on_click(false);
     let text = text.to_owned();
+    let name = name.to_owned();
+    // Counts clicks, so only the last one's timer puts the icon back.
+    let clicks = std::rc::Rc::new(std::cell::Cell::new(0u32));
     copy.connect_clicked(move |button| {
         gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD).set_text(&text);
-        button.set_label("Copied");
-        let button = button.downgrade();
+        show_glyph(button, Icon::Check);
+        crate::view::name(button, "Copied");
+        let click = clicks.get().wrapping_add(1);
+        clicks.set(click);
+        let (button, clicks, name) = (button.downgrade(), clicks.clone(), name.clone());
         glib::timeout_add_local_once(std::time::Duration::from_millis(1200), move || {
-            if let Some(button) = button.upgrade() {
-                button.set_label("Copy");
+            if let Some(button) = button.upgrade()
+                && clicks.get() == click
+            {
+                show_glyph(&button, Icon::Copy);
+                crate::view::name(&button, &name);
             }
         });
     });
     copy
+}
+
+fn glyph(shape: Icon) -> gtk::DrawingArea {
+    crate::icons::icon(shape, 15)
+}
+
+fn show_glyph(button: &gtk::Button, shape: Icon) {
+    if let Some(child) = button.child() {
+        button.remove(&child);
+    }
+    let glyph = glyph(shape);
+    button.add(&glyph);
+    glyph.show();
 }
 
 /// Opens up line spacing for easier reading, as chat apps do for prose.
@@ -860,7 +884,7 @@ fn code_block(lang: &str, code: &str) -> gtk::Box {
         0,
     );
     let code = code.trim_end_matches('\n');
-    header.pack_end(&copy_button(code), false, false, 0);
+    header.pack_end(&copy_button(code, "Copy code"), false, false, 0);
     frame.add(&header);
     let body = styled(gtk::Label::new(Some(code)), "md-code-text");
     body.set_xalign(0.);
@@ -886,6 +910,17 @@ pub mod tests {
         own + widget.downcast_ref::<gtk::Container>().map_or(0, |c| {
             c.children().iter().map(|child| classes(child, class)).sum()
         })
+    }
+
+    pub fn with_class(widget: &gtk::Widget, class: &str) -> Option<gtk::Widget> {
+        if widget.style_context().has_class(class) {
+            return Some(widget.clone());
+        }
+        widget
+            .downcast_ref::<gtk::Container>()?
+            .children()
+            .iter()
+            .find_map(|child| with_class(child, class))
     }
 
     fn text(buffer: &gtk::TextBuffer) -> String {
@@ -953,13 +988,24 @@ pub mod tests {
         let mut found = vec![];
         labels(root.upcast_ref(), &mut found);
         let shown: Vec<_> = found.iter().map(|l| l.text().to_string()).collect();
-        for expected in ["fn main() {}", "rust", "Copy", "a", "2"] {
+        for expected in ["fn main() {}", "rust", "a", "2"] {
             assert!(
                 shown.iter().any(|t| t == expected),
                 "missing {expected}: {shown:?}"
             );
         }
         let widget = root.upcast_ref();
+        // The code block's copy button is an icon, named for screen readers.
+        assert!(!shown.iter().any(|t| t == "Copy"));
+        assert_eq!(classes(widget, "md-copy"), 1);
+        let copy = with_class(widget, "md-copy")
+            .and_downcast::<gtk::Button>()
+            .unwrap();
+        let name = |b: &gtk::Button| b.accessible().unwrap().name().unwrap().to_string();
+        assert_eq!(name(&copy), "Copy code");
+        assert!(copy.child().unwrap().is::<gtk::DrawingArea>());
+        copy.emit_clicked();
+        assert_eq!(name(&copy), "Copied");
         assert_eq!(classes(widget, "md-code"), 1);
         assert_eq!(classes(widget, "md-table"), 1);
         assert_eq!(classes(widget, "md-cell"), 4);

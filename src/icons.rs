@@ -35,6 +35,8 @@ pub enum Icon {
     Agents,
     Refresh,
     Edit,
+    Copy,
+    Check,
     Search,
     Welcome,
     Claude,
@@ -271,6 +273,28 @@ fn paint(shape: Icon, c: &Context, size: i32) {
             c.line_to(9., 19.);
             c.close_path();
             line(14., 6., 18., 10.);
+        }
+        Copy => {
+            // The sheet in front, then the edge of the one behind it.
+            for (x, y, end) in [
+                (19., 9., 0.),
+                (19., 19., PI / 2.),
+                (9., 19., PI),
+                (9., 9., 1.5 * PI),
+            ] {
+                c.arc(x, y, 2., end - PI / 2., end);
+            }
+            c.close_path();
+            c.new_sub_path();
+            c.arc(5., 13., 2., PI / 2., PI);
+            c.line_to(3., 5.);
+            c.arc(5., 5., 2., PI, 1.5 * PI);
+            c.line_to(13., 3.);
+            c.arc(13., 5., 2., 1.5 * PI, 2. * PI);
+        }
+        Check => {
+            line(5., 12.5, 10., 17.5);
+            c.line_to(19., 7.);
         }
         Archive => {
             c.rectangle(3., 4., 18., 4.);

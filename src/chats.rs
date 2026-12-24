@@ -377,9 +377,7 @@ pub fn message(
         } else {
             gtk::Align::Start
         });
-        let copy = markdown::copy_button(&text);
-        copy.set_tooltip_text(Some("Copy message"));
-        actions.add(&copy);
+        actions.add(&markdown::copy_button(&text, "Copy message"));
         row.add(&actions);
     }
     (row, body)
