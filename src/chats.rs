@@ -734,12 +734,18 @@ impl App {
         }
         page.add(&column(&top));
         let (scroll, transcript) = transcript();
-        page.pack_start(&scroll, true, true, 0);
         let selector = Selector::new(&agent);
         let placeholder = label("", "chat-placeholder");
         let (composer, entry, send, cancel) = composer(&placeholder, &profile, &selector);
+        // The command list floats over the end of the transcript, just above
+        // the composer, instead of pushing the messages up.
         let picker = Picker::new();
-        page.add(&column(&picker.scroll));
+        let stage = gtk::Overlay::new();
+        stage.add(&scroll);
+        let commands = column(&picker.frame);
+        commands.set_valign(gtk::Align::End);
+        stage.add_overlay(&commands);
+        page.pack_start(&stage, true, true, 0);
         page.add(&column(&composer));
         let sidebar_state = styled(gtk::Box::new(Horizontal, 0), "session-state");
         sidebar_state.set_valign(gtk::Align::Center);

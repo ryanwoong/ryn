@@ -1045,6 +1045,59 @@ window.ryn decoration {
   border-color: @ryn_selection_edge;
   box-shadow: 0 0 0 3px alpha(@ryn_primary, 0.09);
 }
+/* Slash-command list: a card floating just above the composer. The margin
+   leaves room inside the overlay for the shadow. */
+.ryn .command-picker {
+  margin: 16px 0 8px;
+  padding: 6px;
+  background: @ryn_card;
+  border: 1px solid @ryn_card_border;
+  border-radius: 16px;
+  box-shadow: 0 4px 12px alpha(@ryn_shadow, 0.28),
+    0 1px 2px alpha(@ryn_shadow, 0.12);
+}
+.ryn .command-picker scrolledwindow,
+.ryn .command-picker viewport,
+.ryn .command-picker list {
+  background: transparent;
+}
+.ryn .command-picker list row {
+  padding: 0;
+  border-radius: 10px;
+  background: transparent;
+}
+.ryn .command-picker list row:hover {
+  background: @ryn_hover;
+}
+.ryn .command-picker list row:selected {
+  background: @ryn_selection;
+}
+.ryn .command-row {
+  min-height: 34px;
+  padding: 0 12px;
+}
+.ryn .command-name {
+  color: @ryn_text;
+  font-size: 13px;
+  font-weight: 600;
+}
+.ryn .command-description {
+  color: @ryn_muted;
+  font-size: 13px;
+}
+.ryn .command-source {
+  color: @ryn_hint;
+  font-size: 11px;
+}
+.ryn .command-picker list row:selected .command-name {
+  color: @ryn_link;
+}
+.ryn .command-picker list row:selected .command-description {
+  color: @ryn_text;
+}
+.ryn .command-hint {
+  padding: 10px 12px;
+}
 .ryn .chat-placeholder {
   color: @ryn_hint;
 }
